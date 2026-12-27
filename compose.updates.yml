@@ -15,7 +15,7 @@ services:
     volumes:
       - update_state:/updates:ro
   updater:
-    image: ghcr.io/cyneric/addarr:updater-v1
+    image: ghcr.io/dariodelbarrio/addarr:${ADDARR_VERSION:-0.1.0}
     entrypoint: [python, -m, addarr.updater]
     user: "0:0"
     restart: unless-stopped

@@ -162,6 +162,16 @@ def main():
                     assert response.status == 200, path
                     assert page.locator("h1").is_visible()
                     page.screenshot(path=artifacts / f"{path}-desktop.png", full_page=True)
+                    if path == "downloads":
+                        form = page.locator('form[action="/downloads/qbittorrent"]')
+                        expect(form).to_be_visible()
+                        expect(form.locator('[name="password"]')).to_have_attribute("type", "password")
+                        assert form.locator('[name="csrf"]').count() == 1
+                    if path == "diagnostics":
+                        form = page.locator('form[action="/diagnostics/prowlarr"]').first
+                        expect(form).to_be_visible()
+                        expect(form.locator('[name="api_key"]')).to_have_attribute("type", "password")
+                        assert form.locator('[name="csrf"]').count() == 1
                     if path == "requests":
                         # Seed only this temporary server's database to exercise real admin controls.
                         with closing(sqlite3.connect(Path(directory) / "addarr.db")) as database, database:

@@ -533,12 +533,12 @@ class TelegramUI:
     def build_application(self, token: str, request: BaseRequest | None = None) -> Any:
         """Build the sequential update dispatcher without starting polling.
 
-        An optional BaseRequest substitutes the Telegram transport in tests.
+        An optional test BaseRequest substitutes both Telegram transports; its lifecycle must be idempotent.
         The supervisor owns initialization, startup and shutdown.
         """
         builder = Application.builder().token(token).concurrent_updates(False)
         if request is not None:
-            builder = builder.request(request)
+            builder = builder.request(request).get_updates_request(request)
         application = builder.build()
         self.application = application
         application.add_handler(

@@ -16,8 +16,8 @@ from typing import Any
 import httpx
 
 PROTOCOL = 1
-REPOSITORY = "Cyneric/Addarr"
-IMAGE = "ghcr.io/cyneric/addarr"
+REPOSITORY = "DariodelBarrio/Addarr"
+IMAGE = "ghcr.io/dariodelbarrio/addarr"
 SHA = re.compile(r"^[0-9a-f]{40}$")
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 RUNNING_PHASES = {"pulling", "stopping", "backing_up", "replacing", "creating", "starting", "checking",
@@ -90,10 +90,10 @@ async def published_image(http: httpx.AsyncClient, revision: str) -> str | None:
     if not SHA.fullmatch(revision):
         raise ValueError("Invalid commit")
     token_response = await http.get("https://ghcr.io/token", params={
-        "service": "ghcr.io", "scope": "repository:cyneric/addarr:pull"}, timeout=15)
+        "service": "ghcr.io", "scope": "repository:dariodelbarrio/addarr:pull"}, timeout=15)
     token_response.raise_for_status()
     token = token_response.json()["token"]
-    response = await http.get(f"https://ghcr.io/v2/cyneric/addarr/manifests/sha-{revision}", headers={
+    response = await http.get(f"https://ghcr.io/v2/dariodelbarrio/addarr/manifests/sha-{revision}", headers={
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json",
     }, timeout=15)

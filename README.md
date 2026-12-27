@@ -10,32 +10,32 @@ Version 2 replaces Addarr Refresh. If you already run Refresh, see [how to impor
 
 ## Docker setup
 
-Save [`docker-compose.yml`](https://raw.githubusercontent.com/Cyneric/Addarr/v2.0.0/docker-compose.yml) in a new directory. Create a `config` folder next to it. On Linux, run `sudo chown 1000:1000 config` so Addarr can write to it, or set `PUID` and `PGID` in `.env` to match the folder's owner and group.
+This is [Darío's fork](https://github.com/DariodelBarrio/Addarr) of [Cyneric/Addarr v2.0.0](https://github.com/Cyneric/Addarr/tree/v2.0.0). It retains the upstream MIT license and adds qBittorrent progress and Prowlarr diagnostics.
 
-For the [stable release](https://github.com/Cyneric/Addarr/releases/tag/v2.0.0), set `ADDARR_VERSION=2.0.0` in `.env`.
-
-Run these commands from the directory with the Compose file:
+Build from source in an isolated configuration directory:
 
 ```sh
-docker compose pull
-docker compose up -d
+git clone https://github.com/DariodelBarrio/Addarr.git
+cd Addarr
+mkdir -p config/fork-dev
+# Ensure the directory is writable by PUID/PGID (default 1000:1000).
+docker compose -p addarr-fork -f compose.fork.yml up -d --build
 ```
 
-On the Docker host, open <http://127.0.0.1:8090>. To connect from another device on your LAN or VPN, set `ADDARR_BIND` in `.env` to the host's address on that network.
+Open <http://127.0.0.1:8092> on the host. For access on a private LAN or VPN, set `FORK_BIND` to the host's appropriate private address. Do not expose this service publicly.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `ADDARR_BIND` | `127.0.0.1` | Host address for the web interface |
-| `ADDARR_PORT` | `8090` | Host port for the web interface |
-| `ADDARR_CONFIG` | `./config` | Host directory mounted at `/config` |
+| `FORK_BIND` | `127.0.0.1` | Host address for web interface |
+| `FORK_PORT` | `8092` | Host web port |
+| `FORK_CONFIG` | `./config/fork-dev` | Private configuration directory |
 | `PUID` / `PGID` | `1000` / `1000` | Container user and group |
-| `ADDARR_VERSION` | `main` | Image tag. Use `2.0.0` for this release or `main` for preview builds. |
 
-Addarr stores its SQLite database in the config directory. Keep it on local storage, off SMB and NFS shares.
+Keep SQLite on local storage, off SMB and NFS. Do not share a config directory or Telegram bot token with another running Addarr. The optional privileged Docker updater is not required. The registry-based Compose file is for published fork releases only; use the local build above until an image is confirmed available.
 
 ### First run
 
-1. Open the setup page and create an admin account with the token from `config/bootstrap-token`. Addarr deletes the token after setup.
+1. Open the setup page and create an admin account with the token from `config/fork-dev/bootstrap-token`. Addarr deletes the token after setup.
 2. In **Services**, enter the URL and API key for at least one media service. Use its LAN address or its name on a shared Docker network. `localhost` inside the container points to Addarr itself. Click **Test connection**, then choose your defaults and save. Lidarr also needs a metadata profile.
 3. If an older Addarr instance uses the same Telegram bot token, stop that instance first. In **Settings**, enter the token, choose a language and enable the bot.
 4. Send `/start` to the bot in a private chat. In **Users**, check your Telegram user ID and approve access. To grant someone else access, you can also send them a single-use invite.
@@ -46,6 +46,8 @@ In Telegram, send `/start` to open the menu or search with `/movie`, `/series` o
 
 - [Telegram commands, approvals and group chats](docs/TELEGRAM.md)
 - [Download progress with SABnzbd](docs/TELEGRAM.md#download-progress)
+- [qBittorrent progress](docs/QBITTORRENT.md)
+- [Prowlarr diagnostics](docs/PROWLARR.md)
 - [Import an older Addarr installation](docs/MIGRATION.md)
 - [Update Addarr with Docker Compose or the web updater](docs/UPDATES.md)
 
@@ -81,7 +83,7 @@ After installing the dependencies, you can also start Addarr with `python run.py
 To build and run the Docker image from this checkout:
 
 ```sh
-docker compose -f docker-compose.yml -f compose.build.yml up -d --build
+docker compose -p addarr-fork -f compose.fork.yml up -d --build
 ```
 
 To run the checks:
