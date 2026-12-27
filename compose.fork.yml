@@ -1,0 +1,21 @@
+# Standalone development deployment for this fork.
+# Do not combine with compose.updates.yml (the upstream Docker updater).
+services:
+  addarr:
+    image: addarr-fork:dev
+    build:
+      context: .
+    pull_policy: build
+    restart: unless-stopped
+    init: true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    ports:
+      - "${FORK_BIND:-127.0.0.1}:${FORK_PORT:-8092}:8090"
+    volumes:
+      - ${FORK_CONFIG:-./config/fork-dev}:/config
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 45s
