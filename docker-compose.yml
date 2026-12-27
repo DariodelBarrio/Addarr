@@ -1,6 +1,6 @@
 services:
   addarr:
-    image: ghcr.io/cyneric/addarr:${ADDARR_VERSION:-main}
+    image: ghcr.io/dariodelbarrio/addarr:${ADDARR_VERSION:-0.1.0}
     restart: unless-stopped
     init: true
     user: "${PUID:-1000}:${PGID:-1000}"

@@ -485,3 +485,63 @@ def test_health_and_missing_configuration(web):
     assert client.get("/health/ready").status_code == 200
     setup(client, app)
     assert post(client, "/settings", token="123:abc", language="en-us", polling="on").status_code == 400
+
+
+def test_qbittorrent_settings_require_admin_and_explicit_mapping(web, monkeypatch):
+    from addarr.domain import ServiceConfig
+    from addarr.qbittorrent import QbittorrentClient
+
+    async def probe(self):
+        assert self.config.password == "QB-PRIVATE"
+
+    async def clients(client, implementation="sabnzbd"):
+        return [{"id": 7, "name": "qBittorrent"}] if implementation == "qbittorrent" else []
+
+    monkeypatch.setattr(QbittorrentClient, "probe", probe)
+    monkeypatch.setattr("addarr.web.download_clients", clients)
+    client, app = web
+    assert client.post("/downloads/qbittorrent", data={}).url.path == "/login"
+    setup(client, app)
+    cfg = ServiceConfig(kind="radarr", url="http://radarr.test", api_key="test")
+    app.state.store.set_setting("service:radarr", cfg.model_dump(mode="json"))
+    assert client.post("/downloads/qbittorrent", data={}).status_code == 403
+    response = post(client, "/downloads/qbittorrent", url="http://qb.test", username="test",
+                    password="QB-PRIVATE", enabled="on", action="test")
+    assert response.status_code == 200 and "QB-PRIVATE" not in response.text
+    assert not app.state.store.setting("qbittorrent")
+    response = post(client, "/downloads/qbittorrent", url="http://qb.test/", username="test",
+                    enabled="on", action="save")
+    assert response.status_code == 400
+    response = post(client, "/downloads/qbittorrent", url="http://qb.test/", username="test",
+                    radarr="7", enabled="on", action="save")
+    assert response.status_code == 200
+    assert app.state.store.setting("qbittorrent")["mappings"] == {"radarr": 7}
+    assert "QB-PRIVATE" not in client.get("/downloads").text
+    response = post(client, "/downloads/qbittorrent", url="http://other.test/", username="test",
+                    enabled="on", action="save", radarr="7")
+    assert response.status_code == 400
+    assert app.state.store.setting("qbittorrent")["url"] == "http://qb.test/"
+
+
+def test_prowlarr_diagnostics_web_authorization_and_secret_masking(web, monkeypatch):
+    from addarr.prowlarr import ProwlarrClient
+
+    async def snapshot(self):
+        return {"available": True, "checked": time.time(), "indexers": [
+            {"id": 1, "name": "Example Indexer", "state": "prowlarr_clear"}],
+            "warnings": 0, "errors": 0, "other": 0}
+
+    monkeypatch.setattr(ProwlarrClient, "snapshot", snapshot)
+    client, app = web
+    assert client.post("/diagnostics/prowlarr", data={}).url.path == "/login"
+    setup(client, app)
+    assert client.post("/diagnostics/prowlarr", data={}).status_code == 403
+    response = post(client, "/diagnostics/prowlarr", url="http://prowlarr.test",
+                    api_key="PROWLARR-PRIVATE", enabled="on")
+    assert response.status_code == 200
+    assert "Example Indexer" in response.text and "PROWLARR-PRIVATE" not in response.text
+    response = post(client, "/diagnostics/prowlarr", url="http://other.test/", enabled="on")
+    assert response.status_code == 400
+    assert app.state.store.setting("prowlarr")["url"] == "http://prowlarr.test/"
+    response = post(client, "/diagnostics/prowlarr", action="refresh")
+    assert "Example Indexer" in response.text

@@ -1,5 +1,7 @@
 # Updating Addarr
 
+**Fork policy:** build locally or pin a published fork release. The privileged Docker updater is optional and is not recommended for the initial deployment. The fork publishes only explicitly tagged releases; main may be ahead of the latest image. The instructions below for the companion apply only after the selected fork image is published.
+
 Addarr checks `main` for new commits once an hour. The web updater follows `main`
 even if your Compose file pins a release. To stay on stable releases, use the
 manual update steps below.
@@ -86,7 +88,7 @@ rejected because they cannot be backed up and restored reliably by this updater.
 ## Manual updates
 
 To switch to a stable release, set `ADDARR_VERSION` in `.env` to its version
-without the `v`, for example `2.0.0`. Keep the existing config mount and download
+without the `v`, for example `0.1.0`. Keep the existing config mount and download
 a database backup first. Then run:
 
 ```sh
@@ -94,15 +96,14 @@ docker compose pull addarr
 docker compose up -d --no-build addarr
 ```
 
-Compose defaults to the published `main` preview if you leave `ADDARR_VERSION`
+Compose defaults to the `0.1.0` fork release if you leave `ADDARR_VERSION`
 unset. You can also pin a specific build with its `sha-<commit>` tag. For a
 manual downgrade after a schema change, restore a backup created by the version
 you are returning to.
 
 After a web update, Compose still contains the image tag from your deployment
 file. Set `ADDARR_VERSION` to the installed `sha-<commit>` tag before recreating
-the service with Compose, or use `main` when intentionally moving to its current
-published build. A broad `docker image prune -a` may delete the previous image.
+the service with Compose, or pin the intended published release. A broad `docker image prune -a` may delete the previous image.
 
 ## Development checks
 

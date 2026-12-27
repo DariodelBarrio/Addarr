@@ -19,7 +19,7 @@ from addarr.web import create_app
 
 OLD = "1" * 40
 NEW = "2" * 40
-IMAGE = "ghcr.io/cyneric/addarr@sha256:" + "3" * 64
+IMAGE = "ghcr.io/dariodelbarrio/addarr@sha256:" + "3" * 64
 
 
 @pytest.mark.parametrize("phase,expected,can_install", [

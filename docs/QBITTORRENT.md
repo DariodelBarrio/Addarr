@@ -11,4 +11,4 @@ The adapter uses the Web API authentication and torrent-info endpoints only. Its
 
 SABnzbd tracking remains independent and may be enabled simultaneously. No database schema change is required: provider-specific instance identities separate the existing download records.
 
-Validation: local isolated HTTP mock and SQLite tests cover scoped reads, repeated authentication failures, redirects, expired sessions, state normalization, simultaneous SABnzbd and qBittorrent tracking, stale results and mapping changes. Full upstream lint/type checks and suite, live qBittorrent and browser testing remain required before deployment; no personal NAS services were accessed.
+Validation: local isolated HTTP mock and SQLite tests cover scoped reads, repeated authentication failures, redirects, expired sessions, state normalization, simultaneous SABnzbd and qBittorrent tracking, stale results and mapping changes. The full lint/type checks and tests are included in GitHub Actions. Live service acceptance is separate; no personal NAS services were accessed.

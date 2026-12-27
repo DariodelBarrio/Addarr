@@ -31,6 +31,7 @@ from . import __version__
 from .adapters import ArrClient, configured_clients
 from .downloads import DownloadTracker, SabnzbdClient, SabnzbdConfig, download_clients, request_downloads
 from .qbittorrent import QbittorrentClient, QbittorrentConfig
+from .prowlarr import ProwlarrConfig, ProwlarrMonitor
 from .updates import UpdateClient, PROTOCOL, installed_revision, maintenance, update_view
 from .domain import Options, ServiceConfig, ServiceError
 from .engine import Engine
@@ -84,6 +85,8 @@ def create_app(
                 app.state.engine, app.state.telegram = engine, telegram
                 updates = UpdateClient(http)
                 app.state.updates = updates
+                prowlarr = ProwlarrMonitor(store, http)
+                app.state.prowlarr = prowlarr
                 if (store.one("PRAGMA quick_check") or {}).get("quick_check") != "ok":
                     raise RuntimeError("Database startup check failed")
                 tasks: list[asyncio.Task[None]] = []
@@ -97,6 +100,7 @@ def create_app(
                         group.create_task(telegram.run())
                         group.create_task(DownloadTracker(engine, qb_http).run())
                         group.create_task(updates.run())
+                        group.create_task(prowlarr.run())
 
                 if background:
                     tasks.append(asyncio.create_task(workers()))
@@ -838,10 +842,33 @@ def create_app(
                 "telegram": request.app.state.telegram.online,
                 "telegram_error": request.app.state.telegram.last_error,
             },
+            prowlarr=st.setting("prowlarr", {}),
+            prowlarr_status=request.app.state.prowlarr.view(),
             operations=st.all("SELECT * FROM operations WHERE state='uncertain'"),
             outbox=st.all("SELECT state,COUNT(*) n FROM outbox GROUP BY state"),
             events=st.all("SELECT * FROM events ORDER BY id DESC LIMIT 100"),
         )
+
+    @app.post("/diagnostics/prowlarr")
+    async def prowlarr_save(request: Request) -> Response:
+        """Save private diagnostics access; only admins can configure or refresh it."""
+        data = await form(request)
+        st = store(request)
+        if data.get("action") == "refresh":
+            await request.app.state.prowlarr.tick()
+            return RedirectResponse("/diagnostics#prowlarr", status_code=303)
+        old = st.setting("prowlarr", {})
+        url = str(data.get("url", ""))
+        api_key = str(data.get("api_key") or "")
+        if not api_key and old.get("url") == url:
+            api_key = str(old.get("api_key", ""))
+        config = ProwlarrConfig.model_validate({
+            "url": url, "api_key": api_key, "enabled": data.get("enabled") == "on",
+        })
+        st.set_setting("prowlarr", config.model_dump(mode="json"))
+        st.audit(admin(request)["username"], "prowlarr_settings")
+        await request.app.state.prowlarr.tick()
+        return RedirectResponse("/diagnostics#prowlarr", status_code=303)
 
     @app.get("/diagnostics/health")
     async def health_fragment(request: Request) -> Response:
