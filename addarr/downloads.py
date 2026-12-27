@@ -19,6 +19,7 @@ from .adapters import ArrClient, configured_clients
 from .domain import MediaRef, Options, ServiceError
 from .engine import Engine
 from .i18n import translate
+from .qbittorrent import QbittorrentClient, QbittorrentConfig, metrics, torrent_hash
 from .store import Store
 
 logger = logging.getLogger("addarr.downloads")
@@ -89,11 +90,11 @@ class SabnzbdClient:
         return jobs
 
 
-async def download_clients(client: ArrClient) -> list[dict[str, Any]]:
+async def download_clients(client: ArrClient, implementation: str = "sabnzbd") -> list[dict[str, Any]]:
     """Expose IDs and names, never the credentials returned by Arr's client API."""
     rows = await client.call("GET", "downloadclient")
     return [{"id": int(row["id"]), "name": str(row["name"])} for row in rows
-            if row.get("implementation", "").lower() == "sabnzbd" and row.get("enable", True)]
+            if row.get("implementation", "").lower() == implementation and row.get("enable", True)]
 
 
 def from_client(entry: dict[str, Any], client_id: int, name: str) -> bool:
@@ -161,15 +162,24 @@ def number(value: Any) -> float | None:
 
 
 def request_downloads(store: Store, row: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return distinct jobs only for active requests and the configured SAB instance."""
-    config = store.setting("sabnzbd")
-    if row["deleted"] or row["state"] != "submitted" or not config or not config.get("enabled"):
+    """Return distinct jobs only for active requests and enabled instances."""
+    if row["deleted"] or row["state"] != "submitted":
         return []
-    instance = hashlib.sha256(str(SabnzbdConfig.model_validate(config).url).rstrip("/").encode()).hexdigest()[:16]
-    jobs = store.all(
-        "SELECT d.* FROM downloads d JOIN request_downloads r ON r.download_id=d.id "
-        "WHERE r.request_id=? AND d.instance=?", (row["id"], instance),
-    )
+    instances = []
+    config = store.setting("sabnzbd")
+    if config and config.get("enabled"):
+        instances.append(hashlib.sha256(str(SabnzbdConfig.model_validate(config).url).rstrip("/").encode()).hexdigest()[:16])
+    qb_config = store.setting("qbittorrent")
+    if qb_config and qb_config.get("enabled"):
+        instances.append(QbittorrentConfig.model_validate(qb_config).instance)
+    if not instances:
+        return []
+    jobs = []
+    for instance in instances:
+        jobs.extend(store.all(
+            "SELECT d.* FROM downloads d JOIN request_downloads r ON r.download_id=d.id "
+            "WHERE r.request_id=? AND d.instance=? ORDER BY d.id", (row["id"], instance),
+        ))
     for job in jobs:
         if job["seen"] < time.time() - 60:
             job.update(phase="download_unknown", percent=None, remaining=None, eta="")
@@ -198,8 +208,10 @@ class DownloadTracker:
     IDs from another Arr instance or unmapped client are never linked by title.
     """
 
-    def __init__(self, engine: Engine):
+    def __init__(self, engine: Engine, qb_http: httpx.AsyncClient | None = None):
         self.engine, self.store, self.http = engine, engine.store, engine.http
+        self.qb_http = qb_http
+        self.qb: QbittorrentClient | None = None
         self.history_at: dict[str, float] = {}
 
     async def matches(self, client: ArrClient, row: dict[str, Any], entries: list[dict[str, Any]]) -> set[str]:
@@ -233,12 +245,21 @@ class DownloadTracker:
         return {str(e["downloadId"]) for e in candidates if e.get("downloadId")}
 
     async def tick(self) -> None:
-        """Refresh associations, then one SAB snapshot for all associated jobs."""
+        """Collect enabled provider snapshots, then emit aggregate phase changes."""
+        providers: list[SabnzbdClient | QbittorrentClient] = []
         raw = self.store.setting("sabnzbd")
-        if not raw or not raw.get("enabled"):
+        if raw and raw.get("enabled"):
+            providers.append(SabnzbdClient(SabnzbdConfig.model_validate(raw), self.http))
+        raw_qb = self.store.setting("qbittorrent")
+        if raw_qb and raw_qb.get("enabled") and self.qb_http is not None:
+            config = QbittorrentConfig.model_validate(raw_qb)
+            if self.qb is None or self.qb.config != config:
+                self.qb = QbittorrentClient(config, self.qb_http)
+            providers.append(self.qb)
+        else:
+            self.qb = None
+        if not providers:
             return
-        config = SabnzbdConfig.model_validate(raw)
-        sab = SabnzbdClient(config, self.http)
         rows = self.store.all("SELECT * FROM requests WHERE state='submitted' AND deleted=0 AND remote_id IS NOT NULL")
         active: list[dict[str, Any]] = []
         for row in rows:
@@ -247,65 +268,9 @@ class DownloadTracker:
                 active.append(row)
             except PermissionError:
                 continue
-        ids: set[str] = set()
-        for kind, client in configured_clients(self.store, self.http).items():
-            selected = [r for r in active if json.loads(r["media"])["service"] == kind
-                        and r["identity"] == client.identity(MediaRef.model_validate_json(r["media"]))]
-            if not selected:
-                continue
-            try:
-                choices = await download_clients(client)
-                mapping = config.mappings.get(kind)
-                if mapping is None and len(choices) == 1:
-                    mapping = choices[0]["id"]
-                choice = next((c for c in choices if c["id"] == mapping), None)
-                if not choice or sum(c["name"] == choice["name"] for c in choices) != 1:
-                    continue
-                entries = await records(client, "queue")
-                history_key = f"download_history:{kind}:{client.instance}:{sab.instance}:{mapping}"
-                history_checked = 0.0
-                if time.time() - self.history_at.get(kind, 0) >= 60:
-                    since = self.store.setting(history_key, min(r["created"] for r in selected))
-                    history_checked = time.time()
-                    entries += await records(client, "history", since - 300)
-                entries = [e for e in entries if from_client(e, choice["id"], choice["name"])]
-                for row in selected:
-                    matched = await self.matches(client, row, entries)
-                    # Remote awaits may overlap cancellation, deletion or a policy change.
-                    current = self.store.one("SELECT * FROM requests WHERE id=? AND state='submitted' AND deleted=0", (row["id"],))
-                    if not current:
-                        continue
-                    self.engine.authorize(current["user_id"], chat_id=current["chat_id"])
-                    for nzo_id in matched:
-                        self.store.execute("INSERT OR IGNORE INTO downloads(instance,nzo_id) VALUES(?,?)", (sab.instance, nzo_id))
-                        self.store.execute(
-                            "INSERT OR IGNORE INTO request_downloads SELECT ?,id FROM downloads WHERE instance=? AND nzo_id=?",
-                            (row["id"], sab.instance, nzo_id),
-                        )
-                    ids.update(d["nzo_id"] for d in request_downloads(self.store, current))
-                if history_checked:
-                    self.store.set_setting(history_key, history_checked)
-                    self.history_at[kind] = history_checked
-            except (ServiceError, PermissionError):
-                logger.info("download_status_unavailable service=%s", kind)
-        if not ids:
-            return
-        try:
-            slots = await sab.jobs(ids)
-        except ServiceError:
-            return  # Last-seen times expire; outages never imply completion.
+        for provider in providers:
+            await self.poll_provider(provider, active)
         with self.store.transaction():
-            for nzo_id in ids:
-                slot = slots.get(nzo_id, {})
-                state = phase(slot)
-                pct = number(slot.get("percentage"))
-                if pct is not None:
-                    pct = min(100, pct)
-                self.store.execute(
-                    "UPDATE downloads SET phase=?,percent=?,remaining=?,eta=?,seen=? WHERE instance=? AND nzo_id=?",
-                    (state, pct, number(slot.get("mbleft")), str(slot.get("timeleft", ""))[:40],
-                     time.time(), sab.instance, nzo_id),
-                )
             for row in active:
                 current = self.store.one("SELECT * FROM requests WHERE id=? AND state='submitted' AND deleted=0", (row["id"],))
                 if not current:
@@ -322,6 +287,77 @@ class DownloadTracker:
                     self.store.execute("UPDATE requests SET download_phase=? WHERE id=?", (state, row["id"]))
                     if state != "download_unknown":
                         self.engine.event(row["id"], "downloads", state)
+
+    async def poll_provider(self, provider: SabnzbdClient | QbittorrentClient, active: list[dict[str, Any]]) -> None:
+        """Refresh associations and one status snapshot for the selected provider."""
+        is_qb = isinstance(provider, QbittorrentClient)
+        ids: set[str] = set()
+        for kind, client in configured_clients(self.store, self.http).items():
+            selected = [r for r in active if json.loads(r["media"])["service"] == kind
+                        and r["identity"] == client.identity(MediaRef.model_validate_json(r["media"]))]
+            if not selected:
+                continue
+            try:
+                choices = await download_clients(client, "qbittorrent" if is_qb else "sabnzbd")
+                mapping = provider.config.mappings.get(kind)
+                if not is_qb and mapping is None and len(choices) == 1:
+                    mapping = choices[0]["id"]
+                choice = next((c for c in choices if c["id"] == mapping), None)
+                if not choice or sum(c["name"] == choice["name"] for c in choices) != 1:
+                    continue
+                entries = await records(client, "queue")
+                history_key = f"download_history:{kind}:{client.instance}:{provider.instance}:{mapping}"
+                history_checked = 0.0
+                if time.time() - self.history_at.get(history_key, 0) >= 60:
+                    since = self.store.setting(history_key, min(r["created"] for r in selected))
+                    history_checked = time.time()
+                    entries += await records(client, "history", since - 300)
+                entries = [e for e in entries if from_client(e, choice["id"], choice["name"])]
+                for row in selected:
+                    matched = await self.matches(client, row, entries)
+                    # Remote awaits may overlap cancellation, deletion or a policy change.
+                    current = self.store.one("SELECT * FROM requests WHERE id=? AND state='submitted' AND deleted=0", (row["id"],))
+                    if not current:
+                        continue
+                    self.engine.authorize(current["user_id"], chat_id=current["chat_id"])
+                    for raw_id in matched:
+                        nzo_id = torrent_hash(raw_id) if is_qb else raw_id
+                        if nzo_id is None:
+                            continue
+                        self.store.execute("INSERT OR IGNORE INTO downloads(instance,nzo_id) VALUES(?,?)", (provider.instance, nzo_id))
+                        self.store.execute(
+                            "INSERT OR IGNORE INTO request_downloads SELECT ?,id FROM downloads WHERE instance=? AND nzo_id=?",
+                            (row["id"], provider.instance, nzo_id),
+                        )
+                    ids.update(d["nzo_id"] for d in request_downloads(self.store, current)
+                               if d["instance"] == provider.instance)
+                if history_checked:
+                    self.store.set_setting(history_key, history_checked)
+                    self.history_at[history_key] = history_checked
+            except (ServiceError, PermissionError):
+                logger.info("download_status_unavailable service=%s", kind)
+        if not ids:
+            return
+        try:
+            slots = await provider.jobs(ids)
+        except ServiceError:
+            return  # Last-seen times expire; outages never imply completion.
+        with self.store.transaction():
+            for nzo_id in ids:
+                slot = slots.get(nzo_id, {})
+                if is_qb:
+                    state, pct, remaining, eta = metrics(slot)
+                else:
+                    state = phase(slot)
+                    pct = number(slot.get("percentage"))
+                    if pct is not None:
+                        pct = min(100, pct)
+                    remaining, eta = number(slot.get("mbleft")), str(slot.get("timeleft", ""))[:40]
+                self.store.execute(
+                    "UPDATE downloads SET phase=?,percent=?,remaining=?,eta=?,seen=? WHERE instance=? AND nzo_id=?",
+                    (state, pct, remaining, eta,
+                     time.time(), provider.instance, nzo_id),
+                )
 
     async def run(self) -> None:
         """Keep transient status failures from stopping request processing."""
