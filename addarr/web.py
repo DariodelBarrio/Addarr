@@ -30,6 +30,7 @@ from starlette.responses import Response
 from . import __version__
 from .adapters import ArrClient, configured_clients
 from .downloads import DownloadTracker, SabnzbdClient, SabnzbdConfig, download_clients, request_downloads
+from .qbittorrent import QbittorrentClient, QbittorrentConfig
 from .updates import UpdateClient, PROTOCOL, installed_revision, maintenance, update_view
 from .domain import Options, ServiceConfig, ServiceError
 from .engine import Engine
@@ -74,7 +75,10 @@ def create_app(
             if not store.one("SELECT id FROM admins LIMIT 1"):
                 store.bootstrap_token()
                 logger.info("setup_required bootstrap_file=%s", data_dir / "bootstrap-token")
-            async with httpx.AsyncClient(transport=transport, follow_redirects=False) as http:
+            async with (
+                httpx.AsyncClient(transport=transport, follow_redirects=False) as http,
+                httpx.AsyncClient(transport=transport, follow_redirects=False, trust_env=False) as qb_http,
+            ):
                 engine = Engine(store, http)
                 telegram = TelegramUI(engine)
                 app.state.engine, app.state.telegram = engine, telegram
@@ -91,7 +95,7 @@ def create_app(
                     async with asyncio.TaskGroup() as group:
                         group.create_task(engine.run())
                         group.create_task(telegram.run())
-                        group.create_task(DownloadTracker(engine).run())
+                        group.create_task(DownloadTracker(engine, qb_http).run())
                         group.create_task(updates.run())
 
                 if background:
@@ -493,14 +497,14 @@ def create_app(
         admin(request)
         return await service_page(request)
 
-    async def sab_choices(request: Request) -> dict[str, Any]:
+    async def sab_choices(request: Request, implementation: str = "sabnzbd") -> dict[str, Any]:
         """Load client names concurrently so an offline Arr service cannot stall the form."""
         choices: dict[str, Any] = {}
 
         async def load(kind: str, client: ArrClient) -> None:
             try:
                 async with asyncio.timeout(6):
-                    choices[kind] = await download_clients(client)
+                    choices[kind] = await download_clients(client, implementation)
             except (ServiceError, TimeoutError, httpx.HTTPError, ValueError):
                 choices[kind] = []
 
@@ -513,7 +517,8 @@ def create_app(
         """Show optional SAB credentials and sanitized Arr download-client choices."""
         admin(request)
         return page(request, "downloads", sab=store(request).setting("sabnzbd", {}), choices=await sab_choices(request),
-                    tested=request.query_params.get("tested") == "1")
+                    tested=request.query_params.get("tested") == "1", qb=store(request).setting("qbittorrent", {}),
+                    qb_choices=await sab_choices(request, "qbittorrent"))
 
     @app.post("/downloads")
     async def downloads_save(request: Request) -> Response:
@@ -543,10 +548,53 @@ def create_app(
             # Test does not silently enable or replace the active integration.
             # Keep the tested secret in a short-lived admin-bound server-side draft.
             st.set_setting(f"sab_draft:{admin(request)['id']}", {"config": config.model_dump(mode="json"), "expires": time.time() + 900})
-            return page(request, "downloads", sab=config.model_dump(mode="json"), choices=choices, tested=True)
+            return page(request, "downloads", sab=config.model_dump(mode="json"), choices=choices, tested=True,
+                        qb=st.setting("qbittorrent", {}), qb_choices=await sab_choices(request, "qbittorrent"))
         st.set_setting("sabnzbd", config.model_dump(mode="json"))
         st.execute("DELETE FROM settings WHERE key=?", (f"sab_draft:{admin(request)['id']}",))
         st.audit(admin(request)["username"], "sabnzbd_settings")
+        return RedirectResponse("/downloads", status_code=303)
+
+    @app.post("/downloads/qbittorrent")
+    async def qbittorrent_save(request: Request) -> Response:
+        """Test or save an administrator-configured read-only qBittorrent connection."""
+        data = await form(request)
+        st = store(request)
+        old = st.setting("qbittorrent", {})
+        draft_key = f"qb_draft:{admin(request)['id']}"
+        draft = st.setting(draft_key, {})
+        url = str(data.get("url", ""))
+        username = str(data.get("username", ""))
+        if draft.get("expires", 0) > time.time():
+            candidate = draft.get("config", {})
+            if candidate.get("url") == url and candidate.get("username") == username:
+                old = candidate
+        password = str(data.get("password") or "")
+        if not password and old.get("url") == url and old.get("username") == username:
+            password = str(old.get("password", ""))
+        config = QbittorrentConfig.model_validate({
+            "url": url, "username": username, "password": password,
+            "enabled": data.get("enabled") == "on",
+            "mappings": {kind: int(str(data[kind])) for kind in ("radarr", "sonarr", "lidarr") if data.get(kind)},
+        })
+        testing = data.get("action") == "test"
+        if testing or config.enabled:
+            async with httpx.AsyncClient(transport=transport, follow_redirects=False, trust_env=False) as client:
+                await QbittorrentClient(config, client).probe()
+        choices = await sab_choices(request, "qbittorrent") if testing or config.enabled else {}
+        if config.enabled and not testing:
+            if not config.mappings:
+                raise ValueError("Select at least one qBittorrent download client")
+            for kind, client_id in config.mappings.items():
+                if client_id not in {c["id"] for c in choices.get(kind, [])}:
+                    raise ValueError("Select an existing qBittorrent download client")
+        if testing:
+            st.set_setting(draft_key, {"config": config.model_dump(mode="json"), "expires": time.time() + 900})
+            return page(request, "downloads", sab=st.setting("sabnzbd", {}), choices=await sab_choices(request),
+                        qb=config.model_dump(mode="json"), qb_choices=choices, qb_tested=True)
+        st.set_setting("qbittorrent", config.model_dump(mode="json"))
+        st.execute("DELETE FROM settings WHERE key=?", (draft_key,))
+        st.audit(admin(request)["username"], "qbittorrent_settings")
         return RedirectResponse("/downloads", status_code=303)
 
     @app.get("/updates")
