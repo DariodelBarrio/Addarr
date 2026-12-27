@@ -144,6 +144,19 @@ Description: Shared page layout and administration screens.
       <div class="actions"><button name="action" value="test">{{ t('test') }}</button><button class="primary" name="action" value="save">{{ t('save') }}</button>{% if tested %}<span class="connection-success">{{ t('connection_verified') }}</span>{% endif %}</div>
     </form>
   </section>
+  <section class="card"><div class="service-heading"><h2>qBittorrent</h2></div>
+    <form action="/downloads/qbittorrent" method="post" class="stack">{{ csrf_input() }}
+      <label class="check"><input type="checkbox" name="enabled" {{ 'checked' if qb.get('enabled') else '' }}>{{ t('enabled') }}</label>
+      <div class="fields">
+        <label>URL<input type="url" name="url" required value="{{ qb.get('url','') }}" placeholder="http://qbittorrent:8080"></label>
+        <label>{{ t('username') }}<input name="username" required autocomplete="off" value="{{ qb.get('username','') }}"></label>
+        <label>{{ t('password') }}<input type="password" name="password" autocomplete="new-password" placeholder="{{ '••••••••' if qb.get('password') else '' }}"></label>
+      </div>
+      <div class="form-section-title"><h3>{{ t('download_clients') }}</h3></div>
+      <div class="fields">{% for kind, clients in qb_choices.items() %}<label>{{ kind|capitalize }}<select name="{{ kind }}"><option value="">{{ t('select_client') }}</option>{% for client in clients %}<option value="{{ client.id }}" {{ 'selected' if qb.get('mappings',{}).get(kind) == client.id else '' }}>{{ client.name }}</option>{% endfor %}</select>{% if not clients %}<small>{{ t('no_download_client') }}</small>{% endif %}</label>{% endfor %}</div>
+      <div class="actions"><button name="action" value="test">{{ t('test') }}</button><button class="primary" name="action" value="save">{{ t('save') }}</button>{% if qb_tested %}<span class="connection-success">{{ t('connection_verified') }}</span>{% endif %}</div>
+    </form>
+  </section>
   {% elif section == 'updates' %}
   {{ update_control(true) }}
   {% elif section == 'settings' %}
