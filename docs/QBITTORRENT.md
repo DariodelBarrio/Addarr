@@ -1,0 +1,14 @@
+# qBittorrent progress
+
+The fork adds optional, read-only qBittorrent Web API tracking alongside SABnzbd.
+
+1. Open Addarr's **Downloads** page as an administrator.
+2. Enter the qBittorrent Web UI base URL (for example `http://qbittorrent:8080` on a shared private Docker network) and a dedicated account's Web UI credentials. Do not disable Web UI authentication or CSRF protection.
+3. Test the connection. Select the corresponding qBittorrent download client for each Arr service you intend to track. Explicit mappings are required: the bot does not guess which client owns a download.
+4. Enable and save. Requests with matching Arr download IDs display progress in the web interface and Telegram request status.
+
+The adapter uses the Web API authentication and torrent-info endpoints only. Its queries are scoped to validated torrent hashes, in bounded batches. It does not add, remove, pause, resume or modify torrents. A finished torrent is waiting for import, not evidence that the requested media is available. If connectivity is lost, old observations expire to unknown. Credentials are stored in the application's existing private SQLite settings; backups contain sensitive data. Use a private network or HTTPS and do not expose credentials or backup files.
+
+SABnzbd tracking remains independent and may be enabled simultaneously. No database schema change is required: provider-specific instance identities separate the existing download records.
+
+Validation: local isolated HTTP mock and SQLite tests cover scoped reads, repeated authentication failures, redirects, expired sessions, state normalization, simultaneous SABnzbd and qBittorrent tracking, stale results and mapping changes. Full upstream lint/type checks and suite, live qBittorrent and browser testing remain required before deployment; no personal NAS services were accessed.
