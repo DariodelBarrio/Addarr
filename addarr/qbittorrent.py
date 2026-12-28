@@ -89,16 +89,19 @@ class QbittorrentClient:
         url = httpx.URL(self.base)
         self.origin = f"{url.scheme}://{url.netloc.decode()}"
         self.sid = ""
+        self.cookie_name = ""
         self.retry_after = 0.0
 
     def headers(self) -> dict[str, str]:
         # Explicit Cookie prevents ambient cookie reuse when a service URL changes.
-        return {"Origin": self.origin, "Referer": self.base + "/", "Cookie": f"SID={self.sid}" if self.sid else ""}
+        cookie = f"{self.cookie_name}={self.sid}" if self.sid else ""
+        return {"Origin": self.origin, "Referer": self.base + "/", "Cookie": cookie}
 
     async def login(self) -> None:
         if time.monotonic() < self.retry_after:
             raise ServiceError("qbittorrent", "qBittorrent authentication temporarily unavailable", True)
         self.sid = ""
+        self.cookie_name = ""
         try:
             response = await self.http.post(
                 self.base + "/api/v2/auth/login",
@@ -106,10 +109,21 @@ class QbittorrentClient:
                 headers=self.headers(), timeout=httpx.Timeout(15, connect=5), follow_redirects=False,
             )
             response.raise_for_status()
-            sid = response.cookies.get("SID", "")
-            if response.text.strip() != "Ok." or not sid or not re.fullmatch(r"[A-Za-z0-9._~+/-]+={0,2}", sid):
+            # Before 5.2, login returns 200 with "Ok."; newer versions return 204.
+            success = (response.status_code == 200 and response.text.strip() == "Ok.") or (
+                response.status_code == 204 and not response.content
+            )
+            # Reuse the server-issued name (SID, QBT_SID_<port>, or configured name).
+            # Require one unambiguous, header-safe cookie from this login response.
+            cookies = list(response.cookies.jar)
+            if not success or len(cookies) != 1:
                 raise ValueError("Invalid authentication response")
-            self.sid = sid
+            name, sid = cookies[0].name, cookies[0].value
+            if not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+", name) or not sid or not re.fullmatch(
+                r"[A-Za-z0-9._~+/-]+={0,2}", sid
+            ):
+                raise ValueError("Invalid authentication response")
+            self.cookie_name, self.sid = name, sid
         except (httpx.HTTPError, ValueError) as exc:
             self.retry_after = time.monotonic() + 60
             raise ServiceError("qbittorrent", "qBittorrent authentication failed; check its address and credentials", True) from exc
