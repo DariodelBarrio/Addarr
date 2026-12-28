@@ -35,6 +35,64 @@ class QbittorrentTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(list(await qb.jobs({HASH})), [HASH])
         self.assertEqual(len(calls), 3)
 
+    async def test_modern_login_and_port_qualified_cookie(self):
+        calls = []
+
+        def handle(request):
+            calls.append(request)
+            if request.url.path.endswith("/login"):
+                assert request.headers["cookie"] == ""
+                return httpx.Response(204, headers={"Set-Cookie": "QBT_SID_8080=modern; Path=/; HttpOnly"})
+            assert request.headers["cookie"] == "QBT_SID_8080=modern"
+            if request.url.path.endswith("/version"):
+                return httpx.Response(200, text="v5.2.0")
+            assert request.url.params["hashes"] == HASH
+            return httpx.Response(200, json=[{"hash": HASH, "state": "downloading"}])
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+            qb = QbittorrentClient(self.config(), http)
+            await qb.probe()
+            self.assertEqual(list(await qb.jobs({HASH})), [HASH])
+        self.assertEqual(len(calls), 3)
+
+    async def test_server_configured_cookie_name_and_reauthentication(self):
+        logins = 0
+
+        def handle(request):
+            nonlocal logins
+            if request.url.path.endswith("/login"):
+                logins += 1
+                name = "CUSTOM_SESSION" if logins == 1 else "QBT_SID_8080"
+                assert request.headers["cookie"] == ""
+                return httpx.Response(204, headers={"Set-Cookie": f"{name}=token{logins}; Path=/"})
+            if logins == 1:
+                assert request.headers["cookie"] == "CUSTOM_SESSION=token1"
+                return httpx.Response(403)
+            assert request.headers["cookie"] == "QBT_SID_8080=token2"
+            return httpx.Response(200, json=[])
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+            self.assertEqual(await QbittorrentClient(self.config(), http).jobs({HASH}), {})
+        self.assertEqual(logins, 2)
+
+    async def test_success_without_unambiguous_session_is_rejected(self):
+        cases = [
+            (204, "", []),
+            (200, "Fails.", [("Set-Cookie", "SID=abc; Path=/")]),
+            (401, "", [("Set-Cookie", "QBT_SID_8080=abc; Path=/")]),
+            (204, "", [("Set-Cookie", "SID=abc; Path=/"), ("Set-Cookie", "OTHER=def; Path=/")]),
+            (200, "Ok.", [("Set-Cookie", "SID=; Path=/")]),
+        ]
+        for status, body, headers in cases:
+            with self.subTest(status=status, body=body, count=len(headers)):
+                def handle(request, status=status, body=body, headers=headers):
+                    assert request.url.path.endswith("/login")
+                    return httpx.Response(status, text=body, headers=headers)
+
+                async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+                    with self.assertRaises(ServiceError):
+                        await QbittorrentClient(self.config(), http).probe()
+
     async def test_session_expiration_reauthenticates_once(self):
         logins = 0
 
