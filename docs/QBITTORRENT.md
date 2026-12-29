@@ -11,6 +11,6 @@ The adapter accepts both legacy qBittorrent login responses (HTTP 200 and `Ok.`)
 
 The adapter uses the Web API authentication and torrent-info endpoints only. Its queries are scoped to validated torrent hashes, in bounded batches. It does not add, remove, pause, resume or modify torrents. A finished torrent is waiting for import, not evidence that the requested media is available. If connectivity is lost, old observations expire to unknown. Credentials are stored in the application's existing private SQLite settings; backups contain sensitive data. Use a private network or HTTPS and do not expose credentials or backup files.
 
-SABnzbd tracking remains independent and may be enabled simultaneously. No database schema change is required: provider-specific instance identities separate the existing download records.
+SABnzbd tracking remains independent and may be enabled simultaneously. Provider-specific instance identities separate the download records. The live Telegram card feature adds optional per-job size and speed fields in schema v5; see [Telegram download progress](TELEGRAM.md#download-progress) for migration and rollback details.
 
 Validation: local isolated HTTP mock and SQLite tests cover scoped reads, repeated authentication failures, redirects, expired sessions, state normalization, simultaneous SABnzbd and qBittorrent tracking, stale results and mapping changes. The full lint/type checks and tests are included in GitHub Actions. Live service acceptance is separate; no personal NAS services were accessed.

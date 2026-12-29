@@ -40,6 +40,12 @@ You can leave [Telegram privacy mode](https://core.telegram.org/bots/faq#what-me
 
 An added request has reached Radarr, Sonarr or Lidarr. Addarr marks it available after that service imports the files. Change Telegram notifications in **Settings**.
 
-For more detail, open **Downloads** and enter the SABnzbd URL and API key. Test the connection and enable it. If an Arr service has several download clients, select the one that points to this SABnzbd instance.
+For more detail, configure [qBittorrent](QBITTORRENT.md) and/or SABnzbd in **Downloads**. Test the connection, select the matching Arr download client and enable it.
 
-The web request list and `/requests` show progress, pauses, post-processing and failures. Telegram sends a message when the phase changes. Addarr matches downloads by ID and only reads SABnzbd status. Cancelling in Addarr stops tracking and leaves the download running.
+New Telegram confirmations become live cards: the bot edits the original message or the caption of its existing poster. It does not regenerate or resend the image. Each card is checked at most once per 15 seconds, and identical text is not sent again. Actual updates depend on the download snapshot, Telegram rate limits and connection health.
+
+Cards display the per-job state, progress bar, percentage, downloaded/total size, speed and ETA when the provider supplies those measurements. SABnzbd's global speed is not substituted for individual job speed. Multiple linked jobs appear separately (up to three, with a count of the remainder), not as a misleading combined percentage. An expired or missing observation does not mean success. Only Arr can confirm availability after import.
+
+The card belongs to its original requester, chat and topic and survives restarts. Use `/requests` to navigate or manage requests. Existing requests without a saved card and other authorized notification recipients retain the normal notification behavior. For the origin, the live card replaces redundant request and phase messages, while completion and failures keep their separate notifications when enabled. Notification settings continue to control new messages; the explicitly requested card itself updates without a new push. If Telegram no longer permits edits, future events fall back to normal notifications. Revocation, group removal or request deletion stops updates. No download mutations are supported.
+
+The schema upgrade automatically creates a private `before-schema-v5-*.db` backup for existing v4 databases. Restore a matching pre-upgrade backup before attempting to run the older app; an image-only downgrade cannot read schema v5.

@@ -174,7 +174,7 @@ class QbittorrentTests(unittest.IsolatedAsyncioTestCase):
 
     def test_metrics_and_completion_are_distinct(self):
         for state, expected in [("stoppedDL", "download_paused"), ("pausedDL", "download_paused"),
-                                ("checkingUP", "download_checking"), ("stalledDL", "downloading"),
+                                ("checkingUP", "download_checking"), ("stalledDL", "download_stalled"),
                                 ("uploading", "waiting_import"), ("missingFiles", "download_failed"),
                                 ("unknown", "download_unknown")]:
             self.assertEqual(metrics({"state": state})[0], expected)
@@ -210,7 +210,9 @@ class TrackerTests(unittest.IsolatedAsyncioTestCase):
                 if outage:
                     return httpx.Response(503)
                 assert request.url.params["hashes"] == HASH
-                return httpx.Response(200, json=[{"hash": HASH, "state": state, "progress": .42}])
+                return httpx.Response(200, json=[{"hash": HASH, "state": state, "progress": .42,
+                                                  "size": 3_000_000_000, "amount_left": 1_740_000_000,
+                                                  "dlspeed": 2_400_000, "eta": 725}])
             if request.url.host == "sab.test":
                 mode = request.url.params["mode"]
                 return httpx.Response(200, json={mode: {"slots": [
@@ -261,8 +263,12 @@ class TrackerTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("42%", download_text(store, row()))
                     self.assertIn("15%", download_text(store, row()))
                     self.assertEqual(len(request_downloads(store, row())), 2)
+                    job = next(d for d in request_downloads(store, row()) if d["nzo_id"] == HASH)
+                    self.assertEqual((job["total_mb"], job["remaining"], job["speed_mb"]), (3000, 1740, 2.4))
                     state = "uploading"
                     await tracker.tick()
+                    job = next(d for d in request_downloads(store, row()) if d["nzo_id"] == HASH)
+                    self.assertIsNone(job["speed_mb"])
                     self.assertEqual(row()["state"], "submitted")
                     self.assertEqual({d["phase"] for d in request_downloads(store, row())},
                                      {"waiting_import", "downloading"})
@@ -271,6 +277,9 @@ class TrackerTests(unittest.IsolatedAsyncioTestCase):
                     await tracker.tick()
                     self.assertEqual({d["phase"] for d in request_downloads(store, row())},
                                      {"download_unknown", "downloading"})
+                    job = next(d for d in request_downloads(store, row()) if d["nzo_id"] == HASH)
+                    self.assertIsNone(job["total_mb"])
+                    self.assertIsNone(job["speed_mb"])
                     qb_config = store.setting("qbittorrent")
                     qb_config["mappings"] = {}
                     store.set_setting("qbittorrent", qb_config)
