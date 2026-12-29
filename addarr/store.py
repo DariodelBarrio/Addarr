@@ -9,6 +9,7 @@ import json
 import os
 import secrets
 import sqlite3
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -59,6 +60,14 @@ class Store:
         self.directory = directory
         self.path = directory / "addarr.db"
         self.db = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False)
+        try:
+            self._initialize_schema()
+        except BaseException:
+            self.db.close()
+            raise
+
+    def _initialize_schema(self) -> None:
+        """Initialize and migrate an operator-selected, trusted data directory."""
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA busy_timeout=5000")
@@ -66,15 +75,12 @@ class Store:
         self.db.execute("PRAGMA synchronous=FULL")
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
         if version > 5:
-            self.db.close()
             raise RuntimeError("Database is newer than this Addarr version; restore a matching backup")
         if version == 0:
             self.db.executescript("BEGIN IMMEDIATE;" + SCHEMA + "PRAGMA user_version=1; COMMIT;")
         if version < 2:
             if version == 1:
-                backups = directory / "backups"
-                backups.mkdir(exist_ok=True)
-                self.backup(backups / f"before-schema-v2-{time.time_ns()}.db")
+                self._backup_before_schema(2)
             # Persist the request origin without changing existing private-chat rows.
             self.db.executescript(
                 "BEGIN IMMEDIATE;"
@@ -85,9 +91,7 @@ class Store:
             )
         if version < 3:
             if version == 2:
-                backups = directory / "backups"
-                backups.mkdir(exist_ok=True)
-                self.backup(backups / f"before-schema-v3-{time.time_ns()}.db")
+                self._backup_before_schema(3)
             self.db.executescript(
                 "BEGIN IMMEDIATE;"
                 "ALTER TABLE requests ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;"
@@ -95,9 +99,7 @@ class Store:
             )
         if version < 4:
             if version == 3:
-                backups = directory / "backups"
-                backups.mkdir(exist_ok=True)
-                self.backup(backups / f"before-schema-v4-{time.time_ns()}.db")
+                self._backup_before_schema(4)
             self.db.executescript(
                 "BEGIN IMMEDIATE;"
                 "CREATE TABLE downloads (id INTEGER PRIMARY KEY, instance TEXT NOT NULL, "
@@ -112,9 +114,7 @@ class Store:
             )
         if version < 5:
             if version == 4:
-                backups = directory / "backups"
-                backups.mkdir(exist_ok=True)
-                self.backup(backups / f"before-schema-v5-{time.time_ns()}.db")
+                self._backup_before_schema(5)
             self.db.executescript(
                 "BEGIN IMMEDIATE;"
                 "ALTER TABLE downloads ADD COLUMN total_mb REAL;"
@@ -131,6 +131,31 @@ class Store:
             )
         if os.name != "nt":
             self.path.chmod(0o600)
+
+    def _backup_before_schema(self, version: int) -> None:
+        """Keep schema snapshots beneath the trusted data directory.
+
+        The operator intentionally selects the data directory via CLI or environment.
+        It must not be writable by untrusted users. Reject redirected backup folders
+        and reserve a fresh file (owner-only on POSIX) before SQLite writes credentials.
+        """
+        root = self.directory.resolve(strict=True)
+        backups = root / "backups"
+        if backups.is_symlink():
+            raise RuntimeError("Schema backup directory must not be a symbolic link")
+        backups.mkdir(mode=0o700, exist_ok=True)
+        if backups.resolve(strict=True) != backups:
+            raise RuntimeError("Schema backup directory must remain within the data directory")
+        fd, name = tempfile.mkstemp(
+            prefix=f"before-schema-v{version}-{time.time_ns()}-", suffix=".db", dir=backups,
+        )
+        destination = Path(name)
+        os.close(fd)
+        try:
+            self.backup(destination)
+        except BaseException:
+            destination.unlink(missing_ok=True)
+            raise
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
