@@ -149,7 +149,7 @@ class Engine:
         notification_group = (
             "notify_availability"
             if state in ("available", "progress", "downloading", "download_queued", "download_paused",
-                         "download_checking", "download_extracting", "waiting_import")
+                         "download_checking", "download_extracting", "download_stalled", "waiting_import")
             else "notify_failures"
             if state in ("failed", "download_failed")
             else "notify_requests"

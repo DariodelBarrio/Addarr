@@ -74,7 +74,7 @@ def test_v1_database_upgrade_preserves_requests_and_takes_backup(tmp_path):
     connection.close()
     store = Store(tmp_path)
     try:
-        assert store.db.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert store.db.execute("PRAGMA user_version").fetchone()[0] == 5
         assert store.setting("language") == "de-de"
         row = store.one("SELECT * FROM requests")
         assert row["state"] == "pending" and row["chat_id"] is None and row["thread_id"] is None
@@ -105,5 +105,32 @@ def test_v2_upgrade_preserves_group_origin_and_backs_up(tmp_path):
         row = store.one("SELECT * FROM requests")
         assert row["deleted"] == 0 and row["chat_id"] == -100123 and row["thread_id"] == 12
         assert list((tmp_path / "backups").glob("before-schema-v3-*.db"))
+    finally:
+        store.close()
+
+
+def test_v4_upgrade_preserves_downloads_and_backs_up(tmp_path):
+    store = Store(tmp_path)
+    store.set_setting("language", "es-es")
+    store.execute("INSERT INTO downloads(instance,nzo_id,percent) VALUES('qb','hash',42)")
+    # Recreate the previous schema from the current one.
+    store.db.executescript(
+        "DROP TABLE telegram_cards;"
+        "ALTER TABLE downloads DROP COLUMN total_mb;"
+        "ALTER TABLE downloads DROP COLUMN speed_mb;"
+        "PRAGMA user_version=4;"
+    )
+    store.close()
+    store = Store(tmp_path)
+    try:
+        job = store.one("SELECT * FROM downloads")
+        assert job["percent"] == 42 and job["total_mb"] is None and job["speed_mb"] is None
+        assert store.setting("language") == "es-es"
+        assert store.db.execute("PRAGMA user_version").fetchone()[0] == 5
+        backup, = (tmp_path / "backups").glob("before-schema-v5-*.db")
+        with sqlite3.connect(backup) as old:
+            assert old.execute("PRAGMA user_version").fetchone()[0] == 4
+            assert old.execute("SELECT percent FROM downloads").fetchone()[0] == 42
+        assert store.db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     finally:
         store.close()

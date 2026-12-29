@@ -19,7 +19,7 @@ from .adapters import ArrClient, configured_clients
 from .domain import MediaRef, Options, ServiceError
 from .engine import Engine
 from .i18n import translate
-from .qbittorrent import QbittorrentClient, QbittorrentConfig, metrics, torrent_hash
+from .qbittorrent import QbittorrentClient, QbittorrentConfig, metric, metrics, torrent_hash
 from .store import Store
 
 logger = logging.getLogger("addarr.downloads")
@@ -182,7 +182,7 @@ def request_downloads(store: Store, row: dict[str, Any]) -> list[dict[str, Any]]
         ))
     for job in jobs:
         if job["seen"] < time.time() - 60:
-            job.update(phase="download_unknown", percent=None, remaining=None, eta="")
+            job.update(phase="download_unknown", percent=None, remaining=None, eta="", total_mb=None, speed_mb=None)
     return jobs
 
 
@@ -280,7 +280,7 @@ class DownloadTracker:
                 except PermissionError:
                     continue
                 states = {d["phase"] for d in request_downloads(self.store, current)}
-                priority = ["download_failed", "download_unknown", "download_paused", "downloading",
+                priority = ["download_failed", "download_unknown", "download_paused", "downloading", "download_stalled",
                             "download_checking", "download_extracting", "download_queued", "waiting_import"]
                 state = next((s for s in priority if s in states), "")
                 if state and state != current["download_phase"]:
@@ -345,18 +345,30 @@ class DownloadTracker:
         with self.store.transaction():
             for nzo_id in ids:
                 slot = slots.get(nzo_id, {})
+                total, speed = None, None
                 if is_qb:
                     state, pct, remaining, eta = metrics(slot)
+                    if state != "download_unknown":
+                        size = metric(slot.get("size"))
+                        total = size / 1_000_000 if size is not None and size > 0 else None
+                        rate = metric(slot.get("dlspeed"))
+                        if state in {"downloading", "download_stalled"} and rate is not None:
+                            speed = rate / 1_000_000
                 else:
                     state = phase(slot)
                     pct = number(slot.get("percentage"))
                     if pct is not None:
                         pct = min(100, pct)
                     remaining, eta = number(slot.get("mbleft")), str(slot.get("timeleft", ""))[:40]
+                    if state != "download_unknown":
+                        total = number(slot.get("mb"))
+                    else:
+                        pct, remaining, eta = None, None, ""
                 self.store.execute(
-                    "UPDATE downloads SET phase=?,percent=?,remaining=?,eta=?,seen=? WHERE instance=? AND nzo_id=?",
+                    "UPDATE downloads SET phase=?,percent=?,remaining=?,eta=?,seen=?,total_mb=?,speed_mb=? "
+                    "WHERE instance=? AND nzo_id=?",
                     (state, pct, remaining, eta,
-                     time.time(), provider.instance, nzo_id),
+                     time.time(), total, speed, provider.instance, nzo_id),
                 )
 
     async def run(self) -> None:

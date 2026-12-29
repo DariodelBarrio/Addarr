@@ -15,6 +15,7 @@ This independent fork is maintained by [Darío Del Barrio](https://github.com/Da
 | --- | --- |
 | [qBittorrent integration](docs/QBITTORRENT.md) | Read-only download progress in Telegram and the web interface, matched by torrent hash and configured Arr download client. |
 | [Prowlarr diagnostics](docs/PROWLARR.md) | Administrator-only health and indexer status, refreshed periodically; unavailable or stale results are not reported as healthy. |
+| [Live Telegram progress](docs/TELEGRAM.md#download-progress) | Updates the original confirmation and poster caption with per-job progress, speed and ETA when available. |
 | SABnzbd compatibility | Existing Usenet download tracking remains available alongside qBittorrent. |
 | Isolated Docker deployment | Separate local build, configuration directory and web port, with an unprivileged container and read-only root filesystem. |
 | Independent updates | Fork-owned release and image references; local builds are not replaced automatically by upstream images. |

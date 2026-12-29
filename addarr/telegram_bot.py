@@ -31,6 +31,7 @@ from telegram.request import BaseRequest
 from .domain import Options, SearchResult, ServiceError
 from .engine import Engine
 from .i18n import LANGUAGES, LOCALES, translate
+from .live_progress import LiveProgress
 
 logger = logging.getLogger("addarr.telegram")
 
@@ -47,6 +48,7 @@ class TelegramUI:
         self.application: Any = None
         self.online = False
         self.last_error = ""
+        self.live = LiveProgress(engine)
 
     def locale(self, user_id: int) -> str:
         """Use the saved user language, or the installation language for a new user."""
@@ -127,6 +129,9 @@ class TelegramUI:
                     or reply.message_id != screen.get("prompt_id")):
                 return
         if update.callback_query:
+            if self.live.protected(context.bot.id, update.effective_chat.id, update.effective_message.message_id):
+                await update.callback_query.answer(self.t(uid, "expired"))
+                return
             await update.callback_query.answer()
         try:
             await self.dispatch(update, uid, data)
@@ -327,13 +332,7 @@ class TelegramUI:
                 thread_id=update.effective_message.message_thread_id if self.group_id(update) else None,
             )
             self.screens.pop(self.screen_key(update, uid), None)
-            row = self.store.one("SELECT state FROM requests WHERE id=?", (request_id,))
-            assert row is not None
-            await self.render(
-                update,
-                f"#{request_id} · {selected.ref.title}\n{self.t(uid, row['state'])}",
-                [[Button(self.t(uid, "requests"), callback_data="requests")]],
-            )
+            await self.live.confirm(update.get_bot(), update.effective_message, request_id, self.locale(uid))
             return
         client = self.engine.client(selected.ref.service)
         in_library = await client.already_in_library(selected.ref, opts)
@@ -485,8 +484,12 @@ class TelegramUI:
         forbidden recipient. A crash after send but before recording success can
         deliver a message again, so this is not exactly-once delivery.
         """
+        await self.live.refresh(self.application.bot)
+        if time.time() < self.live.retry_at:
+            return
         for row in self.store.all(
-            "SELECT * FROM outbox WHERE state='pending' AND next_attempt<=? ORDER BY id LIMIT 10",
+            "SELECT o.*,e.at AS event_at FROM outbox o JOIN events e ON e.id=o.event_id "
+            "WHERE o.state='pending' AND o.next_attempt<=? ORDER BY o.id LIMIT 10",
             (time.time(),),
         ):
             # Another send may have yielded while an admin deleted this request.
@@ -506,6 +509,17 @@ class TelegramUI:
                 self.store.execute("UPDATE outbox SET state='discarded' WHERE id=?", (row["id"],))
                 continue
             payload = json.loads(row["payload"])
+            card = self.live.covering_card(self.application.bot.id, payload["id"], row["chat_id"],
+                                           row["thread_id"], payload["state"])
+            if card:
+                # A newer confirmed card represents earlier phase events. If it
+                # has not refreshed yet, keep the event pending for fallback.
+                if card["observed_at"] >= row["event_at"]:
+                    self.store.execute("UPDATE outbox SET state='sent' WHERE id=?", (row["id"],))
+                else:
+                    self.store.execute("UPDATE outbox SET next_attempt=? WHERE id=?",
+                                       (max(time.time() + 2, card["next_edit"]), row["id"]))
+                continue
             payload["state"] = translate(row["locale"], payload["state"])
             try:
                 await self.application.bot.send_message(
@@ -519,16 +533,13 @@ class TelegramUI:
                 attempts = row["attempts"] + 1
                 delay = min(3600, 2**attempts)
                 if isinstance(exc, RetryAfter):
-                    retry_after = exc.retry_after
-                    delay = (
-                        int(retry_after.total_seconds())
-                        if hasattr(retry_after, "total_seconds")
-                        else int(retry_after)
-                    )
+                    delay = self.live.defer(exc)
                 self.store.execute(
                     "UPDATE outbox SET attempts=?,next_attempt=?,state=? WHERE id=?",
                     (attempts, time.time() + delay, "failed" if attempts >= 12 else "pending", row["id"]),
                 )
+                if isinstance(exc, RetryAfter):
+                    return
 
     def build_application(self, token: str, request: BaseRequest | None = None) -> Any:
         """Build the sequential update dispatcher without starting polling.

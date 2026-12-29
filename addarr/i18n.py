@@ -2124,6 +2124,23 @@ MESSAGES.update({
 
 MESSAGES.update({'prowlarr_indexer': ('Indexer', 'Indexer', 'Indexador', 'Indexeur', 'Indicizzatore', 'Indexer', 'Indekser', 'Indexador', 'Индексатор'), 'prowlarr_disabled': ('Disabled', 'Deaktiviert', 'Desactivado', 'Désactivé', 'Disabilitato', 'Uitgeschakeld', 'Wyłączony', 'Desativado', 'Отключён'), 'prowlarr_backoff': ('Temporarily unavailable', 'Vorübergehend nicht verfügbar', 'No disponible temporalmente', 'Temporairement indisponible', 'Temporaneamente non disponibile', 'Tijdelijk niet beschikbaar', 'Tymczasowo niedostępny', 'Temporariamente indisponível', 'Временно недоступен'), 'prowlarr_failure': ('Failure recorded', 'Fehler erfasst', 'Fallo registrado', 'Échec enregistré', 'Errore registrato', 'Fout geregistreerd', 'Zarejestrowano błąd', 'Falha registada', 'Зафиксирован сбой'), 'prowlarr_clear': ('No failure reported', 'Kein Fehler gemeldet', 'Sin fallos registrados', 'Aucun échec signalé', 'Nessun errore segnalato', 'Geen fout gemeld', 'Brak zgłoszonych błędów', 'Sem falhas reportadas', 'Нет сведений о сбоях'), 'prowlarr_unknown': ('Status unavailable', 'Status nicht verfügbar', 'Estado no disponible', 'État indisponible', 'Stato non disponibile', 'Status niet beschikbaar', 'Status niedostępny', 'Estado indisponível', 'Статус недоступен'), 'prowlarr_warnings': ('Warnings', 'Warnungen', 'Avisos', 'Avertissements', 'Avvisi', 'Waarschuwingen', 'Ostrzeżenia', 'Avisos', 'Предупреждения'), 'prowlarr_errors': ('Errors', 'Fehler', 'Errores', 'Erreurs', 'Errori', 'Fouten', 'Błędy', 'Erros', 'Ошибки'), 'prowlarr_other': ('Other health reports', 'Weitere Zustandsmeldungen', 'Otros avisos de estado', 'Autres rapports d’état', 'Altre segnalazioni di stato', 'Andere statusmeldingen', 'Inne raporty stanu', 'Outros avisos de estado', 'Другие сообщения о состоянии')})
 
+MESSAGES.update({
+    "download_stalled": (
+        "Download stalled", "Download stockt", "Descarga estancada", "Téléchargement bloqué",
+        "Download bloccato", "Download vastgelopen", "Pobieranie utknęło",
+        "Download bloqueado", "Загрузка остановилась",
+    ),
+    "live_speed": ("Speed", "Geschwindigkeit", "Velocidad", "Vitesse", "Velocità",
+                   "Snelheid", "Prędkość", "Velocidade", "Скорость"),
+    "live_downloaded": ("Downloaded", "Heruntergeladen", "Descargado", "Téléchargé", "Scaricato",
+                        "Gedownload", "Pobrano", "Descarregado", "Загружено"),
+    "live_eta": ("Time remaining", "Verbleibende Zeit", "Tiempo restante", "Temps restant",
+                 "Tempo rimanente", "Resterende tijd", "Pozostały czas", "Tempo restante", "Осталось времени"),
+    "live_more": ("+{count} more downloads", "+{count} weitere Downloads", "+{count} descargas más",
+                  "+{count} autres téléchargements", "+{count} altri download", "+{count} andere downloads",
+                  "+{count} innych pobrań", "+{count} outros downloads", "+{count} загрузок"),
+})
+
 def translate(locale: str, key: str, **values: object) -> str:
     """Format a message in the requested locale, falling back to English for unknown locales.
 

@@ -57,7 +57,7 @@ def metrics(row: dict[str, Any]) -> tuple[str, float | None, float | None, str]:
     """Normalize state and per-torrent metrics; completion is not media import."""
     state = str(row.get("state", "")).lower()
     phase = {
-        "downloading": "downloading", "stalleddl": "downloading",
+        "downloading": "downloading", "stalleddl": "download_stalled",
         "forceddl": "downloading", "metadl": "download_queued", "forcedmetadl": "download_queued",
         "queueddl": "download_queued", "pauseddl": "download_paused", "stoppeddl": "download_paused",
         "checkingdl": "download_checking", "checkingup": "download_checking",

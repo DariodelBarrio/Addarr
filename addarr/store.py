@@ -65,7 +65,7 @@ class Store:
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.execute("PRAGMA synchronous=FULL")
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
-        if version > 4:
+        if version > 5:
             self.db.close()
             raise RuntimeError("Database is newer than this Addarr version; restore a matching backup")
         if version == 0:
@@ -109,6 +109,25 @@ class Store:
                 "PRIMARY KEY(request_id,download_id));"
                 "ALTER TABLE requests ADD COLUMN download_phase TEXT NOT NULL DEFAULT '';"
                 "PRAGMA user_version=4; COMMIT;"
+            )
+        if version < 5:
+            if version == 4:
+                backups = directory / "backups"
+                backups.mkdir(exist_ok=True)
+                self.backup(backups / f"before-schema-v5-{time.time_ns()}.db")
+            self.db.executescript(
+                "BEGIN IMMEDIATE;"
+                "ALTER TABLE downloads ADD COLUMN total_mb REAL;"
+                "ALTER TABLE downloads ADD COLUMN speed_mb REAL;"
+                "CREATE TABLE telegram_cards ("
+                "request_id INTEGER PRIMARY KEY REFERENCES requests(id), "
+                "bot_id INTEGER NOT NULL, chat_id INTEGER NOT NULL, thread_id INTEGER, "
+                "message_id INTEGER NOT NULL, photo INTEGER NOT NULL, "
+                "last_text TEXT NOT NULL, last_state TEXT NOT NULL, observed_at REAL NOT NULL, "
+                "next_edit REAL NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0, "
+                "UNIQUE(bot_id,chat_id,message_id));"
+                "CREATE INDEX telegram_card_due ON telegram_cards(bot_id,next_edit);"
+                "PRAGMA user_version=5; COMMIT;"
             )
         if os.name != "nt":
             self.path.chmod(0o600)

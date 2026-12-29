@@ -74,15 +74,18 @@ async def bot(engine):
 
 
 async def send(app, text="", data="", uid=2, chat_type="private", chat_id=None, thread_id=None,
-               reply_id=None, anonymous=False):
+               reply_id=None, anonymous=False, message_id=10, photo=False):
     user = {"id": uid, "is_bot": False, "first_name": "User"}
     message = {
-        "message_id": 10,
+        "message_id": message_id,
         "date": 1,
         "chat": {"id": chat_id if chat_id is not None else uid, "type": chat_type},
         "from": user,
         "text": text,
     }
+    if photo:
+        message["photo"] = [{"file_id": "poster", "file_unique_id": "poster-unique", "width": 100, "height": 150}]
+        message["caption"] = message.pop("text")
     if thread_id is not None:
         message.update(message_thread_id=thread_id, is_topic_message=True)
     if reply_id is not None:
@@ -204,10 +207,13 @@ async def test_allowed_group_request_and_notifications(engine, store, fake, chat
         assert row["user_id"] == uid and row["chat_id"] == group and row["state"] == "queued"
         await engine.tick()
         assert len(fake.items["movie"]) == 1
+        store.execute("UPDATE telegram_cards SET next_edit=0")
         before = len(transport.sent)
         await ui.deliver()
         targets = [int(data["chat_id"]) for endpoint, data in transport.sent[before:] if endpoint == "sendMessage"]
-        assert group in targets and uid not in targets
+        edits = [data for endpoint, data in transport.sent[before:] if endpoint == "editMessageText"]
+        assert group not in targets and uid not in targets
+        assert len(edits) == 1 and int(edits[0]["chat_id"]) == group and edits[0]["message_id"] == 10
         await send(app, "/movie", uid=uid)
         assert (uid, uid, None) not in ui.screens
         assert "approve your access" in transport.sent[-1][1]["text"]
@@ -260,6 +266,16 @@ async def test_group_private_and_topic_selections_are_isolated(engine, store):
         for action in ("pick:0", "confirm"):
             await send(app, data=f"g:2:s:{nonce}:{action}", chat_type="supergroup", chat_id=group, thread_id=12)
         assert store.one("SELECT * FROM requests")["thread_id"] == 12
+        card = store.one("SELECT * FROM telegram_cards")
+        assert card["chat_id"] == group and card["thread_id"] == 12
+        before = len(transport.sent)
+        await ui.deliver()
+        sent = [data for endpoint, data in transport.sent[before:]
+                if endpoint == "sendMessage" and int(data["chat_id"]) == group]
+        assert not sent
+        store.execute("UPDATE requests SET state='available'")
+        engine.event(card["request_id"], "worker", "available")
+        store.execute("UPDATE telegram_cards SET next_edit=0")
         before = len(transport.sent)
         await ui.deliver()
         sent = [data for endpoint, data in transport.sent[before:]
