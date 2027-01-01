@@ -21,6 +21,8 @@ This independent fork is maintained by [Darío Del Barrio](https://github.com/Da
 | Independent updates | Fork-owned release and image references; local builds are not replaced automatically by upstream images. |
 | Reliability | Regression coverage for authentication, redirects, stale observations and download mappings; corrected Telegram transport injection in tests. |
 
+[Optional game requests](docs/GAMES.md) use the Questarr and ROMarrNG request-provider APIs for PC and emulation games.
+
 Prowlarr diagnostics do not execute searches, and qBittorrent tracking does not add, remove or modify torrents. A completed download does not imply the media has been imported.
 
 ## Project status

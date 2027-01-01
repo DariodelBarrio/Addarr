@@ -28,12 +28,16 @@ from telegram.ext import (
 from telegram.error import Forbidden, RetryAfter, TelegramError
 from telegram.request import BaseRequest
 
-from .domain import Options, SearchResult, ServiceError
+from .domain import GAME_SERVICES, Options, SearchResult, ServiceError
 from .engine import Engine
-from .i18n import LANGUAGES, LOCALES, translate
+from .games import GameClient, configured_game_clients
+from .i18n import LANGUAGES, LOCALES, game_progress_text, translate
 from .live_progress import LiveProgress
 
 logger = logging.getLogger("addarr.telegram")
+
+MEDIA_SERVICES = {"movie": "radarr", "series": "sonarr", "artist": "lidarr", "album": "lidarr",
+                  "game": "questarr", "rom": "romarrng"}
 
 
 class TelegramUI:
@@ -194,6 +198,8 @@ class TelegramUI:
             ):
                 if self.store.setting(f"service:{service}", {}).get("enabled"):
                     rows.append([Button(self.t(uid, kind), callback_data=f"new:{kind}")])
+            if configured_game_clients(self.store, self.engine.http):
+                rows.append([Button(self.t(uid, "games"), callback_data="games")])
             rows.extend(
                 [
                     [Button(self.t(uid, "requests"), callback_data="requests")],
@@ -201,6 +207,13 @@ class TelegramUI:
                 ]
             )
             await self.render(update, self.t(uid, "welcome"), rows)
+        elif data == "games" or command == "/games":
+            self.screens.pop(self.screen_key(update, uid), None)
+            enabled = configured_game_clients(self.store, self.engine.http)
+            rows = [[Button(self.t(uid, kind), callback_data=f"new:{kind}")]
+                    for kind in ("game", "rom") if MEDIA_SERVICES[kind] in enabled]
+            rows.append([Button(self.t(uid, "back"), callback_data="home")])
+            await self.render(update, self.t(uid, "games" if enabled else "games_unavailable"), rows)
         elif data == "language":
             await self.render(
                 update,
@@ -246,6 +259,10 @@ class TelegramUI:
                 if data
                 else {"/movie": "movie", "/series": "series", "/music": "artist"}[command]
             )
+            if kind not in MEDIA_SERVICES:
+                raise ValueError("Invalid media type")
+            if MEDIA_SERVICES[kind] in GAME_SERVICES:
+                self.engine.client(MEDIA_SERVICES[kind])
             self.screens[self.screen_key(update, uid)] = {
                 "kind": kind,
                 "nonce": secrets.token_hex(4),
@@ -255,9 +272,11 @@ class TelegramUI:
                 "options": Options(),
             }
             screen = self.screens[self.screen_key(update, uid)]
+            if MEDIA_SERVICES[kind] in GAME_SERVICES:
+                screen["game_instance"] = self.engine.client(MEDIA_SERVICES[kind]).instance
             term = text.split(maxsplit=1)[1] if command and len(text.split(maxsplit=1)) == 2 else ""
             if term:
-                service = {"movie": "radarr", "series": "sonarr", "artist": "lidarr", "album": "lidarr"}[kind]
+                service = MEDIA_SERVICES[kind]
                 screen["results"] = await self.engine.search(uid, service, term, kind, chat_id=self.group_id(update))
                 await self.results(update, uid, screen)
             elif self.group_id(update):
@@ -280,7 +299,9 @@ class TelegramUI:
                 await self.render(update, self.t(uid, "expired"))
                 return
             kind = screen["kind"]
-            service = {"movie": "radarr", "series": "sonarr", "artist": "lidarr", "album": "lidarr"}[kind]
+            service = MEDIA_SERVICES[kind]
+            if service in GAME_SERVICES:
+                screen["game_instance"] = self.engine.client(service).instance
             screen["results"] = await self.engine.search(uid, service, text, kind, chat_id=self.group_id(update))
             await self.results(update, uid, screen)
         else:
@@ -293,7 +314,9 @@ class TelegramUI:
     async def results(self, update: Update, uid: int, screen: dict[str, Any]) -> None:
         """Render search results as nonce-bound selection buttons with a cancel action."""
         rows = [
-            [Button(result.ref.title[:55] + (" · " + self.t(uid, "in_library") if result.in_library else ""),
+            [Button((result.ref.title[:40] + " · " + result.ref.platform_name[:25]
+                     if result.ref.platform_name else result.ref.title[:55])
+                    + (" · " + self.t(uid, "in_library") if result.in_library else ""),
                     callback_data=f"s:{screen['nonce']}:pick:{i}")]
             for i, result in enumerate(screen["results"])
         ]
@@ -326,6 +349,9 @@ class TelegramUI:
         if not selected:
             raise ValueError("No selection")
         opts: Options = screen["options"]
+        if selected.ref.service in GAME_SERVICES:
+            if self.engine.client(selected.ref.service).instance != screen.get("game_instance"):
+                raise ValueError("Game provider changed; search again")
         if action == "confirm":
             request_id = await self.engine.create(
                 uid, selected.ref, opts, chat_id=self.group_id(update),
@@ -336,13 +362,14 @@ class TelegramUI:
             return
         client = self.engine.client(selected.ref.service)
         in_library = await client.already_in_library(selected.ref, opts)
-        if in_library and selected.ref.kind in ("movie", "album"):
-            await self.render(update, selected.ref.title + "\n" + self.t(uid, "already_in_library"), [
+        if in_library and selected.ref.kind in ("movie", "album", "rom", "game"):
+            await self.render(update, selected.ref.display_title + "\n" + self.t(uid, "already_in_library"), [
                 [self.button(uid, screen, "back", "results")],
             ])
             return
         if action in ("advanced", "profile", "folder", "mode", "season"):
-            client = self.engine.client(selected.ref.service)
+            if isinstance(client, GameClient):
+                raise ValueError("Game requests use provider defaults")
             caps = await client.capabilities()
             profiles = [
                 p
@@ -411,15 +438,16 @@ class TelegramUI:
             await self.render(update, selected.ref.title + "\n" + self.t(uid, opts.monitoring), rows)
             return
         rows = [
-            [self.button(uid, screen, "advanced", "advanced")],
             [
                 self.button(uid, screen, "back", "results"),
                 Button(self.t(uid, "cancel"), callback_data="cancel"),
             ],
         ]
+        if not isinstance(client, GameClient):
+            rows.insert(0, [self.button(uid, screen, "advanced", "advanced")])
         if not in_library:
             rows.insert(0, [self.button(uid, screen, "confirm", "confirm")])
-        preview = selected.ref.title + "\n\n" + selected.overview[:700]
+        preview = selected.ref.display_title + "\n\n" + selected.overview[:700]
         if in_library:
             preview += "\n\n" + self.t(uid, "already_in_library")
             if selected.ref.kind == "series":
@@ -456,8 +484,14 @@ class TelegramUI:
             from .downloads import download_text
 
             downloads = download_text(self.store, row, user["locale"])
+            media = json.loads(row["media"])
+            title = media["title"]
+            progress = row["progress"]
+            if media.get("service") in GAME_SERVICES:
+                title += " · " + media["platform_name"]
+                progress = game_progress_text(progress, user["locale"])
             text.append(
-                f"#{row['id']} · {json.loads(row['media'])['title']}\n{self.t(uid, row['state'])}\n{row['progress']}"
+                f"#{row['id']} · {title}\n{self.t(uid, row['state'])}\n{progress}"
                 + (f"\n{downloads}" if downloads else "")
             )
             actions = []
@@ -521,6 +555,9 @@ class TelegramUI:
                                        (max(time.time() + 2, card["next_edit"]), row["id"]))
                 continue
             payload["state"] = translate(row["locale"], payload["state"])
+            request = self.store.one("SELECT media FROM requests WHERE id=?", (payload["id"],))
+            if request and json.loads(request["media"]).get("service") in GAME_SERVICES:
+                payload["progress"] = game_progress_text(payload["progress"], row["locale"])
             try:
                 await self.application.bot.send_message(
                     row["chat_id"], translate(row["locale"], row["key"], **payload)[:4000],
@@ -554,7 +591,7 @@ class TelegramUI:
         self.application = application
         application.add_handler(
             CommandHandler(
-                ["start", "auth", "movie", "series", "music", "status", "help", "cancel", "requests", "chatid"],
+                ["start", "auth", "movie", "series", "music", "games", "status", "help", "cancel", "requests", "chatid"],
                 self.receive,
             )
         )

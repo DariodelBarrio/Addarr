@@ -2150,3 +2150,43 @@ def translate(locale: str, key: str, **values: object) -> str:
     index = LOCALES.index(locale) if locale in LOCALES else 0
     template = MESSAGES.get(key)
     return (template[index] if template else key).format(**values)
+
+
+MESSAGES.update({
+    "games": ("Video games", "Videospiele", "Videojuegos", "Jeux vidéo", "Videogiochi",
+              "Videogames", "Gry wideo", "Videojogos", "Видеоигры"),
+    "game": ("PC games", "PC-Spiele", "Juegos de PC", "Jeux PC", "Giochi per PC",
+             "PC-games", "Gry PC", "Jogos de PC", "Игры для ПК"),
+    "rom": ("Console / emulation", "Konsolen / Emulation", "Consolas / emulación",
+            "Consoles / émulation", "Console / emulazione", "Consoles / emulatie",
+            "Konsole / emulacja", "Consolas / emulação", "Консоли / эмуляция"),
+    "games_unavailable": (
+        "No game provider is enabled.", "Kein Spielanbieter aktiviert.", "No hay gestor de juegos habilitado.",
+        "Aucun fournisseur de jeux activé.", "Nessun gestore di giochi attivo.",
+        "Geen gameprovider ingeschakeld.", "Brak aktywnego dostawcy gier.",
+        "Nenhum fornecedor de jogos ativo.", "Нет включённого поставщика игр.",
+    ),
+    "game_searching": ("Searching for a game", "Spiel wird gesucht", "Buscando juego", "Recherche du jeu",
+                       "Ricerca del gioco", "Game zoeken", "Wyszukiwanie gry", "A procurar jogo", "Поиск игры"),
+    "game_key_help": (
+        "Use the dedicated SeerrNG game request key, not the administrator key.",
+        "Verwende den SeerrNG-Anfrageschlüssel, nicht den Administratorschlüssel.",
+        "Utiliza la clave de solicitudes SeerrNG, no la clave de administrador.",
+        "Utilisez la clé de demandes SeerrNG, pas la clé administrateur.",
+        "Usa la chiave richieste SeerrNG, non quella di amministrazione.",
+        "Gebruik de SeerrNG-aanvraagsleutel, niet de beheerderssleutel.",
+        "Użyj klucza żądań SeerrNG, nie klucza administratora.",
+        "Utiliza a chave de pedidos SeerrNG, não a chave de administrador.",
+        "Используйте ключ запросов SeerrNG, а не ключ администратора.",
+    ),
+    "game_architecture": ("PC architecture", "PC-Architektur", "Arquitectura de PC", "Architecture PC",
+                          "Architettura PC", "PC-architectuur", "Architektura PC", "Arquitetura PC", "Архитектура ПК"),
+})
+
+
+def game_progress_text(value: str, locale: str) -> str:
+    """Render a provider phase without interpreting arbitrary remote text as translation keys."""
+    phase, separator, percentage = value.partition(" · ")
+    if phase in ("game_searching", "downloading", "waiting_import", "available", "failed", "cancelled"):
+        return translate(locale, phase) + separator + percentage
+    return value
