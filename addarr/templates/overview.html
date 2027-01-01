@@ -15,13 +15,13 @@
       <ul class="overview-list">
         {% for row in recent_requests %}
         {% set service = row.media.service %}
-        {% set category = {'radarr':'movie','sonarr':'series','lidarr':'music'}.get(service,'movie') %}
+        {% set category = {'radarr':'movie','sonarr':'series','lidarr':'music','questarr':'games','romarrng':'games'}.get(service,'movie') %}
         {% set kind = row.media.get('kind', category) %}
         <li class="overview-row">
           <div class="overview-media">
             <span class="request-art {{ service }}">{{ icon(category) }}</span>
             <div>
-              <strong id="recent-title-{{ row.id }}">{{ row.media.title }}</strong>
+              <strong id="recent-title-{{ row.id }}">{{ row.media.title }}{% if row.media.platform_name %} · {{ row.media.platform_name }}{% endif %}</strong>
               <span class="overview-meta">{% if kind == 'series' and row.season is not none %}{{ t('overview_season') }} {{ row.season }}{% else %}{{ t({'movie':'overview_movie','album':'overview_album','artist':'overview_artist'}.get(kind, category)) }}{% endif %} / {{ service|capitalize }} / {{ row.name }}</span>
             </div>
           </div>

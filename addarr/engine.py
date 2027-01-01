@@ -9,13 +9,15 @@ import asyncio
 import hashlib
 import json
 import logging
+import secrets
 import time
 from typing import Any
 
 import httpx
 
 from .adapters import ArrClient, configured_clients
-from .domain import MediaRef, Options, SearchResult, ServiceError
+from .domain import GAME_SERVICES, MediaRef, Options, SearchResult, ServiceError
+from .games import GameClient, configured_game_clients
 from .store import Store
 
 logger = logging.getLogger("addarr.engine")
@@ -35,9 +37,13 @@ class Engine:
         self._health_at = 0.0
         self._lock = asyncio.Lock()
 
-    def client(self, kind: str) -> ArrClient:
+    def client(self, kind: str) -> ArrClient | GameClient:
         """Return a currently enabled adapter or raise ServiceError if it is unavailable."""
-        client = configured_clients(self.store, self.http).get(kind)
+        client: ArrClient | GameClient | None
+        if kind in GAME_SERVICES:
+            client = configured_game_clients(self.store, self.http).get(kind)
+        else:
+            client = configured_clients(self.store, self.http).get(kind)
         if not client:
             raise ServiceError("disabled", "This media service is not configured or enabled")
         return client
@@ -107,6 +113,8 @@ class Engine:
         ).hexdigest()
         with self.store.transaction():
             user = self.authorize(user_id, chat_id=chat_id)
+            if isinstance(client, GameClient) and self.client(ref.service).identity(ref) != identity:
+                raise ServiceError("configuration", "Game provider changed; search again")
             duplicate = self.store.one(
                 "SELECT id FROM requests WHERE user_id=? AND scope=? AND chat_id IS ? AND thread_id IS ? "
                 "AND deleted=0 AND state NOT IN ('rejected','cancelled','failed')",
@@ -129,6 +137,8 @@ class Engine:
             )
             assert cursor.lastrowid is not None
             request_id = cursor.lastrowid
+            if ref.service in GAME_SERVICES:
+                self.store.set_setting(f"game_request:{request_id}", secrets.token_hex(16))
             self.event(request_id, str(user_id), state)
         return request_id
 
@@ -163,7 +173,8 @@ class Engine:
         for user in recipients:
             payload = {
                 "id": request_id,
-                "title": json.loads(row["media"])["title"],
+                "title": MediaRef.model_validate_json(row["media"]).display_title
+                if json.loads(row["media"]).get("service") in GAME_SERVICES else json.loads(row["media"])["title"],
                 "state": state,
                 "progress": row["progress"],
             }
@@ -295,19 +306,32 @@ class Engine:
                         "AND state IN ('submitted','available') AND remote_id IS NOT NULL ORDER BY id LIMIT 1",
                         (row["scope"], row["id"]),
                     )
-                    if shared:
-                        endpoint = "artist" if ref.kind == "album" else ref.kind
+                    if shared and not (isinstance(client, GameClient) and row["remote_id"] is not None):
                         try:
-                            await client.call("GET", f"{endpoint}/{shared['remote_id']}")
+                            if isinstance(client, GameClient):
+                                state, _ = await client.status(shared["remote_id"])
+                                if state in ("failed", "cancelled"):
+                                    raise ServiceError("game_terminal", "Review the existing game request in the provider")
+                            else:
+                                endpoint = "artist" if ref.kind == "album" else ref.kind
+                                await client.call("GET", f"{endpoint}/{shared['remote_id']}")
                         except ServiceError as exc:
-                            if exc.category != "validation":
+                            if exc.category != "validation" or isinstance(client, GameClient):
                                 raise
                             shared = None
-                    remote_id = (
-                        shared["remote_id"]
-                        if shared
-                        else await client.submit(row["id"], row["user_id"], ref, opts)
-                    )
+                    if isinstance(client, GameClient) and row["remote_id"] is not None:
+                        # Reattach after an operator retries in the provider; never dispatch
+                        # a second transfer after an uncertain or terminal remote handoff.
+                        remote_id = row["remote_id"]
+                        state, _ = await client.status(remote_id)
+                        if state in ("failed", "cancelled"):
+                            raise ServiceError("game_terminal", "Review the game request in the provider")
+                    else:
+                        remote_id = (
+                            shared["remote_id"]
+                            if shared
+                            else await client.submit(row["id"], row["user_id"], ref, opts)
+                        )
                     with self.store.transaction():
                         self.store.execute(
                             "UPDATE requests SET state='submitted',remote_id=?,error='',updated=? WHERE id=?",
@@ -364,17 +388,27 @@ class Engine:
                     if done or progress != row["progress"] and progress and row["progress"]:
                         self.event(row["id"], "worker", "available" if done else "progress")
             except ServiceError as exc:
-                self.store.execute("UPDATE requests SET error=? WHERE id=?", (str(exc), row["id"]))
+                if exc.category == "game_terminal":
+                    with self.store.transaction():
+                        self.store.execute(
+                            "UPDATE requests SET state='failed',progress='',error=?,updated=? WHERE id=?",
+                            (str(exc), time.time(), row["id"]),
+                        )
+                        self.event(row["id"], "worker", "failed")
+                else:
+                    self.store.execute("UPDATE requests SET error=? WHERE id=?", (str(exc), row["id"]))
 
     async def check_health(self) -> None:
         """Refresh enabled service status concurrently and drop cached entries for disabled services."""
         self._health_at = time.time()
-        active = configured_clients(self.store, self.http)
+        active: dict[str, ArrClient | GameClient] = {
+            **configured_clients(self.store, self.http), **configured_game_clients(self.store, self.http),
+        }
         self.health = {key: value for key, value in self.health.items() if key in active}
 
-        async def check(kind: str, client: ArrClient) -> None:
+        async def check(kind: str, client: ArrClient | GameClient) -> None:
             try:
-                result = await client.call("GET", "system/status")
+                result = await client.probe() if isinstance(client, GameClient) else await client.call("GET", "system/status")
                 self.health[kind] = {"ok": True, "version": result.get("version"), "checked": time.time()}
             except ServiceError as exc:
                 self.health[kind] = {"ok": False, "error": str(exc), "checked": time.time()}

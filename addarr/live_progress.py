@@ -8,9 +8,9 @@ from telegram import Bot, InlineKeyboardMarkup, Message
 from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
 
 from .downloads import request_downloads
-from .domain import MediaRef, ServiceError
+from .domain import GAME_SERVICES, MediaRef, ServiceError
 from .engine import Engine
-from .i18n import translate
+from .i18n import game_progress_text, translate
 
 EDIT_INTERVAL = 15
 # Keep terminal and failure notifications as separate messages. All other
@@ -38,7 +38,9 @@ def card_text(engine: Engine, row: dict[str, Any], locale: str) -> str:
     def t(key: str, **values: object) -> str:
         return translate(locale, key, **values)
 
-    title = json.loads(row["media"])["title"][:180]
+    media = json.loads(row["media"])
+    is_game = media.get("service") in GAME_SERVICES
+    title = (media["title"] + (" · " + media["platform_name"] if is_game else ""))[:180]
     state = row["state"]
     jobs: list[dict[str, Any]] = []
     if state == "submitted":
@@ -52,7 +54,12 @@ def card_text(engine: Engine, row: dict[str, Any], locale: str) -> str:
     if not jobs:
         lines.append(f"{ICONS.get(state, '🕒')} {t(state)}")
         if state in {"submitted", "available"} and row["progress"]:
-            lines.append(str(row["progress"])[:80])
+            progress = str(row["progress"])
+            if is_game:
+                progress = game_progress_text(progress, locale)
+                if state == "submitted" and row["error"]:
+                    progress = t("download_unknown")
+            lines.append(progress[:80])
     else:
         for index, job in enumerate(jobs[:3], 1):
             phase = job["phase"]

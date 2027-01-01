@@ -5,6 +5,7 @@ Created Date: 2026-09-11
 Description: Shared models for service configuration, media identities and request options.
 """
 
+import re
 from enum import StrEnum
 from typing import Any, Literal
 
@@ -50,6 +51,10 @@ class ServiceConfig(BaseModel):
         return self
 
 
+GameService = Literal["questarr", "romarrng"]
+GAME_SERVICES = ("questarr", "romarrng")
+
+
 class MediaRef(BaseModel):
     """Catalog identity captured when a user selects a search result.
 
@@ -57,21 +62,50 @@ class MediaRef(BaseModel):
     row ID. Album requests also carry the MusicBrainz artist_id so submission
     can locate their parent artist in Lidarr.
     """
-    service: ServiceKind
+    service: ServiceKind | GameService
     external_id: str = Field(min_length=1, max_length=100)
     title: str = Field(min_length=1, max_length=500)
-    kind: Literal["movie", "series", "artist", "album"]
+    kind: Literal["movie", "series", "artist", "album", "game", "rom"]
     artist_id: str | None = None
+    # Leave existing media's persisted JSON unchanged.
+    platform: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    platform_id: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    platform_name: str | None = Field(default=None, max_length=100, exclude_if=lambda value: value is None)
+    architecture: Literal["x64", "arm64", "x86", "universal"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def consistent(self) -> "MediaRef":
         """Reject mismatched service/media types and albums without an artist identity."""
-        expected = {"movie": "radarr", "series": "sonarr", "artist": "lidarr", "album": "lidarr"}
+        expected = {"movie": "radarr", "series": "sonarr", "artist": "lidarr", "album": "lidarr",
+                    "game": "questarr", "rom": "romarrng"}
         if self.service != expected[self.kind]:
             raise ValueError("Media kind does not match service")
         if self.kind == "album" and not self.artist_id:
             raise ValueError("Album requests require an artist identity")
+        if self.kind in ("game", "rom"):
+            if (self.artist_id is not None or not re.fullmatch(r"[1-9][0-9]{0,14}", self.external_id)
+                    or not self.platform or not re.fullmatch(r"[a-z0-9_-]{1,60}", self.platform)
+                    or not self.platform_id or not self.platform_name or not self.platform_name.strip()):
+                raise ValueError("A game requires a catalog identity and a platform")
+            if self.kind == "game":
+                expected_id = {"windows": 6, "linux": 3, "macos": 14}.get(self.platform)
+                if self.platform_id != expected_id or self.architecture is None:
+                    raise ValueError("Invalid PC platform or architecture")
+            elif self.architecture is not None:
+                raise ValueError("A ROM does not have a PC architecture")
+        elif any(value is not None for value in (self.platform, self.platform_id,
+                                                 self.platform_name, self.architecture)):
+            raise ValueError("Game fields are not supported for this media")
         return self
+
+    @property
+    def display_title(self) -> str:
+        """Show the selected platform without changing the catalog title sent to the provider."""
+        if self.platform_name:
+            return f"{self.title} · {self.platform_name}"
+        return self.title
 
 
 class Options(BaseModel):

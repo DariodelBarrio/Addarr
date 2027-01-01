@@ -35,7 +35,7 @@ Description: Shared page layout and administration screens.
   <div class="workspace-label">{{ t('private') }}</div>
   <nav aria-label="{{ t('navigation') }}">
   <p class="nav-label">{{ t('workspace') }}</p>
-  {% for key, href in [('dashboard','/'),('requests','/requests'),('users','/users'),('services','/services'),('downloads','/downloads'),('settings','/settings'),('migration','/migration'),('diagnostics','/diagnostics')] %}
+  {% for key, href in [('dashboard','/'),('requests','/requests'),('users','/users'),('services','/services'),('games','/games'),('downloads','/downloads'),('settings','/settings'),('migration','/migration'),('diagnostics','/diagnostics')] %}
     {% if key == 'services' %}<p class="nav-label nav-divider">{{ t('manage') }}</p>{% endif %}
     <a href="{{ href }}" class="{{ 'selected' if section == key else '' }}" {{ 'aria-current=page' if section == key else '' }}>{{ icon(key) }}<span>{{ t(key) }}</span></a>
   {% endfor %}
@@ -81,7 +81,7 @@ Description: Shared page layout and administration screens.
   {% elif section == 'requests' %}
   <section class="request-list">
     {% for row in requests %}
-    <article class="card request" id="request-{{ row.id }}" tabindex="-1"><div class="request-top"><span class="eyebrow">#{{ row.id }} / {{ row.media.service|upper }}</span><span class="pill {{ 'good' if row.state == 'available' else '' }}">{{ t(row.state) }}</span></div><h2>{{ row.media.title }}</h2><p>{{ row.name }} · {{ row.progress }}</p>
+    <article class="card request" id="request-{{ row.id }}" tabindex="-1"><div class="request-top"><span class="eyebrow">#{{ row.id }} / {{ row.media.service|upper }}</span><span class="pill {{ 'good' if row.state == 'available' else '' }}">{{ t(row.state) }}</span></div><h2>{{ row.media.title }}{% if row.media.platform_name %} · {{ row.media.platform_name }}{% endif %}</h2><p>{{ row.name }} · {{ row.progress }}</p>
       {% if row.error %}<details class="error-detail"><summary>{{ t('diagnostics') }}</summary><p>{{ row.error }}</p></details>{% endif %}
       {% for download in row.downloads %}<div class="download-progress"><div><strong>{{ t(download.phase) }}</strong>{% if download.percent is not none %}<span>{{ '%.0f'|format(download.percent) }}%</span>{% endif %}</div>{% if download.percent is not none %}<progress max="100" value="{{ download.percent }}" aria-label="{{ t('downloads') }}"></progress>{% endif %}<small>{% if download.remaining is not none %}{{ '%.0f'|format(download.remaining) }} MB {{ t('remaining') }}{% endif %}{% if download.eta %} · {{ download.eta }}{% endif %}</small></div>{% endfor %}
       <div class="actions">{% if row.state == 'pending' %}{{ action('/requests/'~row.id~'/approve','approve','primary') }}{{ action('/requests/'~row.id~'/reject','reject') }}{% endif %}{% if row.state == 'failed' %}{{ action('/requests/'~row.id~'/retry','retry') }}{% endif %}{% if row.state in ['pending','queued','submitting','submitted','failed'] %}{{ action('/requests/'~row.id~'/cancel','cancel','quiet','cancel_request_confirm') }}{% endif %}{{ action('/requests/'~row.id~'/delete','delete_request','danger','delete_request_confirm') }}</div>
@@ -131,6 +131,28 @@ Description: Shared page layout and administration screens.
       {% if kind == 'radarr' %}<label>{{ t('minimum_availability') }}<select name="minimum_availability">{% for option in ['released','inCinemas','announced'] %}<option value="{{ option }}" {{ 'selected' if config.get('minimum_availability','released') == option else '' }}>{{ t(option) }}</option>{% endfor %}</select></label>{% else %}<input type="hidden" name="minimum_availability" value="{{ config.get('minimum_availability','released') }}">{% endif %}</details>
       <button class="primary" name="action" value="save">{{ t('save') }}</button>
     </form></article>
+  {% endfor %}
+  </section>
+  {% elif section == 'games' %}
+  <section class="stack">
+  {% for kind, config in game_configs.items() %}
+    <article class="card" id="{{ kind }}">
+      <div class="section-title"><div class="service-heading">{{ icon('games') }}<div><h2>{{ 'Questarr' if kind == 'questarr' else 'ROMarrNG' }}</h2><p class="muted">{{ t('game' if kind == 'questarr' else 'rom') }}</p></div></div>
+        {% if config.enabled %}<span class="pill">{{ t('enabled') }}</span>{% endif %}</div>
+      <form method="post" action="/games/{{ kind }}" class="stack">
+        {{ csrf_input() }}
+        <label class="check"><input name="enabled" type="checkbox" {{ 'checked' if config.enabled else '' }}>{{ t('enabled') }}</label>
+        <div class="fields">
+          <label>URL<input name="url" type="url" value="{{ config.url }}" placeholder="{{ 'http://questarr:5000' if kind == 'questarr' else 'http://romarrng:6868' }}"></label>
+          <label>API key<input name="api_key" type="password" autocomplete="off" placeholder="{{ '••••••••' if config.has_key else '' }}"></label>
+        </div>
+        <p class="field-help">{{ t('game_key_help') }}</p>
+        {% if kind == 'questarr' %}
+        <label>{{ t('game_architecture') }}<select name="architecture">{% for arch in ['x64','arm64','x86','universal'] %}<option value="{{ arch }}" {{ 'selected' if config.architecture == arch else '' }}>{{ arch }}</option>{% endfor %}</select></label>
+        {% endif %}
+        <div class="actions"><button name="action" value="test">{{ t('test') }}</button><button class="primary" name="action" value="save">{{ t('save') }}</button>{% if game_tested == kind %}<span class="connection-success">{{ icon('check') }}{{ t('connection_verified') }}</span>{% endif %}</div>
+      </form>
+    </article>
   {% endfor %}
   </section>
   {% elif section == 'downloads' %}

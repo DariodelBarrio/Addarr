@@ -33,9 +33,10 @@ from .downloads import DownloadTracker, SabnzbdClient, SabnzbdConfig, download_c
 from .qbittorrent import QbittorrentClient, QbittorrentConfig
 from .prowlarr import ProwlarrConfig, ProwlarrMonitor
 from .updates import UpdateClient, PROTOCOL, installed_revision, maintenance, update_view
-from .domain import Options, ServiceConfig, ServiceError
+from .domain import GAME_SERVICES, Options, ServiceConfig, ServiceError
 from .engine import Engine
-from .i18n import LANGUAGES, LOCALES, translate
+from .games import GameClient, GameConfig
+from .i18n import LANGUAGES, LOCALES, game_progress_text, translate
 from .migration import apply_import, parse_legacy, public_report
 from .locking import ProcessLock
 from .store import Store
@@ -396,6 +397,8 @@ def create_app(
         )
         for row in rows:
             row["media"] = json.loads(row["media"])
+            if row["media"].get("service") in GAME_SERVICES:
+                row["progress"] = game_progress_text(row["progress"], locale(request))
             row["downloads"] = request_downloads(store(request), row)
         return page(request, "requests", requests=rows, offset=offset)
 
@@ -500,6 +503,66 @@ def create_app(
         """Authenticate the administrator and load service configuration with live choices."""
         admin(request)
         return await service_page(request)
+
+    def game_page(request: Request, tested: str = "", draft: GameConfig | None = None) -> Response:
+        """Show only masked game settings, separate from the existing Arr forms."""
+        configs = {}
+        for kind in GAME_SERVICES:
+            raw = draft.model_dump(mode="json") if draft and draft.kind == kind else store(request).setting(
+                f"game_service:{kind}", {})
+            configs[kind] = {
+                "enabled": raw.get("enabled", False), "url": raw.get("url", ""),
+                "has_key": bool(raw.get("api_key")), "architecture": raw.get("architecture", "x64"),
+            }
+        return page(request, "games", game_configs=configs, game_tested=tested,
+                    health=request.app.state.engine.health)
+
+    @app.get("/games")
+    async def games_page(request: Request) -> Response:
+        admin(request)
+        return game_page(request)
+
+    @app.post("/games/{kind}")
+    async def game_save(request: Request, kind: str) -> Response:
+        """Test without enabling; save only the operator-selected request integration."""
+        data = await form(request)
+        if kind not in GAME_SERVICES:
+            raise HTTPException(404, "Unknown game provider")
+        st = store(request)
+        old = st.setting(f"game_service:{kind}", {})
+        draft_key = f"game_draft:{admin(request)['id']}:{kind}"
+        url = str(data.get("url", "")).strip()
+        key = str(data.get("api_key", "")).strip()
+        enabled = data.get("enabled") == "on"
+        action = data.get("action")
+        if action not in ("test", "save"):
+            raise ValueError("Invalid game configuration action")
+        # A disable action must work when the provider is offline or its key expired.
+        if action == "save" and not enabled:
+            st.set_setting(f"game_service:{kind}", {**old, "enabled": False})
+            st.execute("DELETE FROM settings WHERE key=?", (draft_key,))
+            st.audit(admin(request)["username"], f"{kind}_settings")
+            request.app.state.engine.health.pop(kind, None)
+            return RedirectResponse("/games", status_code=303)
+        draft = st.setting(draft_key, {})
+        if not key and draft.get("expires", 0) > time.time() and url == draft.get("config", {}).get("url"):
+            key = draft["config"]["api_key"]
+        if not key and url == old.get("url"):
+            key = old.get("api_key", "")
+        config = GameConfig.model_validate({
+            "kind": kind, "url": url, "api_key": key, "enabled": enabled,
+            "architecture": str(data.get("architecture", "x64")),
+        })
+        await GameClient(config, st, request.app.state.engine.http).probe()
+        if action == "test":
+            # Keep only an expiring, admin-bound draft; never render its key.
+            st.set_setting(draft_key, {"config": config.model_dump(mode="json"), "expires": time.time() + 900})
+            return game_page(request, kind, config)
+        st.set_setting(f"game_service:{kind}", config.model_dump(mode="json"))
+        st.execute("DELETE FROM settings WHERE key=?", (draft_key,))
+        st.audit(admin(request)["username"], f"{kind}_settings")
+        request.app.state.engine.health.pop(kind, None)
+        return RedirectResponse("/games", status_code=303)
 
     async def sab_choices(request: Request, implementation: str = "sabnzbd") -> dict[str, Any]:
         """Load client names concurrently so an offline Arr service cannot stall the form."""
